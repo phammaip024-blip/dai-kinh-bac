@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict';
+import worker from '../dist/server/index.js';
+import { localDatabase } from '../backend/local-server.mjs';
+import { sampleCsv } from '../backend/demo-data.js';
+
+const env={DB:localDatabase()};
+const base='https://dkb.example';
+let cookie='';
+async function call(path,{method='GET',payload,upload,filename='mau.csv',headers:{visitor='owner',...extra}={}}={}) {
+  const headers=new Headers(extra);
+  if (visitor) headers.set('oai-authenticated-user-id',visitor);
+  if (cookie) headers.set('cookie',cookie);
+  if (method==='POST') {
+    headers.set('x-dkb-request','1');
+    if (!headers.has('origin')) headers.set('origin',base);
+  }
+  if (upload) headers.set('x-dkb-filename',encodeURIComponent(filename));
+  if (payload) headers.set('content-type','application/json');
+  const response=await worker.fetch(new Request(base+path,{method,headers,body:upload??(payload?JSON.stringify(payload):undefined)}),env);
+  if (response.headers.has('set-cookie')) cookie=response.headers.get('set-cookie').split(';')[0];
+  const data=response.headers.get('content-type')?.includes('json')?await response.json():new Uint8Array(await response.arrayBuffer());
+  return {status:response.status,data};
+}
+const get=(route='/api/workspace')=>call(route);
+async function expect(promise,status) {
+  const result=await promise;
+  assert.equal(result.status,status,JSON.stringify(result.data).slice(0,450));
+  return result.data;
+}
+const post=(path,payload,status=200)=>expect(call('/api/'+path,{method:'POST',payload}),status);
+const credential='Synthetic-test-' + crypto.randomUUID();
+const role=username=>post('login',{username,password:credential});
+const editAccount=(username,role,name,extra={})=>({username,role,name,enabled:true,create:false,...extra});
+const file=(kind,body,filename='mau.csv',status=200)=>expect(call('/api/import/'+kind,{method:'POST',upload:body,filename}),status);
+
+assert.deepEqual(await expect(get('/api/health'),200),{status:'ready',version:3});
+await expect(call('/api/workspace',{headers:{visitor:null}}),401);
+assert.deepEqual(await expect(get(),200),{locked:true,needsSetup:true});
+await file('validate',sampleCsv,'mau.csv',401);
+await expect(call('/templates/ban-hang-mau.xlsx'),401);
+await post('login',{username:'',password:''},422);
+await post('setup',{password:credential,confirmation:'mismatch'},422);
+const admin=await post('setup',{password:credential,confirmation:credential},201);
+await post('setup',{password:credential,confirmation:credential},409);
+assert.equal(admin.profile.role,'admin');
+assert.ok(admin.accounts.some(item=>item.role==='accounting'&&!item.passwordSet));
+assert.equal(admin.profile.canAnalyze,false);
+for (const [name,role,nameLabel] of [['manager','manager','Trưởng phòng Kinh doanh'],['ketoan','accounting','Kế toán Đại Kinh Bắc'],['lan','sales','Nguyễn Lan'],['minh','sales','Trần Minh']]) {
+  await post('account/save',editAccount(name,role,nameLabel,{password:credential}));
+}
+let manager=await role('manager');
+assert.equal(manager.profile.role,'manager');
+assert.ok(manager.rows.some(row=>row.branch==='BAC')&&manager.rows.some(row=>row.branch==='NAM'));
+assert.ok(manager.rows.some(row=>row.status==='canceled'));
+assert.equal(manager.profile.canImport,false);
+await file('validate',sampleCsv,'mau.csv',403);
+await post('persona',{persona:'admin'},404);
+await role('admin');
+const group={code:'QA-GROUP',name:'Nhóm kiểm thử',notes:'Kiểm tra tạo danh mục.',enabled:true,create:true};
+await post('groups/save',group);
+let fresh=await post('products/save',{code:'QA-SKU',name:'Động cơ QA',group_code:group.code,unit:'Cái',specs:'3 kW',enabled:true,create:true});
+let sku=fresh.products.find(item=>item.code==='QA-SKU');
+assert.equal(sku.price,null);
+fresh=await post('prices/save',{code:sku.code,revision:sku.revision,price:8600000});
+assert.equal(fresh.products.find(item=>item.code===sku.code).price,8600000);
+assert.ok(fresh.prices.some(item=>item.sku===sku.code&&item.to_price===8600000));
+await post('prices/save',{code:sku.code,revision:sku.revision,price:8700000},409);
+let skuAfterPrice=fresh.products.find(item=>item.code===sku.code);
+
+const otherGroup={code:'QA-GROUP-2',name:'Nhóm kiểm thử 2',notes:'',enabled:true,create:true};
+await post('groups/save',otherGroup);
+const line={code:'QA-LINE',name:'Động cơ QA dòng sản phẩm',group_code:group.code,enabled:true,create:true};
+fresh=await post('product-lines/save',line);
+assert.ok(fresh.productLines.some(item=>item.code==='QA-LINE'&&item.groupName===group.name));
+await post('product-lines/save',line,409);
+await post('products/save',{code:sku.code,name:sku.name,group_code:group.code,product_code:otherGroup.code,unit:'Cái',specs:'',enabled:true,revision:skuAfterPrice.revision,create:false},422);
+fresh=await post('products/save',{code:sku.code,name:sku.name,group_code:group.code,product_code:'QA-LINE',unit:'Cái',specs:'3 kW',enabled:true,revision:skuAfterPrice.revision,create:false});
+sku=fresh.products.find(item=>item.code==='QA-SKU');
+assert.equal(sku.productCode,'QA-LINE');
+assert.equal(sku.productName,'Động cơ QA dòng sản phẩm');
+manager=await role('manager');
+await post('product-lines/save',{code:'QA-LINE-2',name:'Khác',group_code:group.code,enabled:true,create:true},403);
+await role('admin');
+
+fresh=await post('account/save',{username:'nv.qa',name:'Nhân viên mẫu',role:'sales',enabled:true,import_allowed:true,password:credential,create:true});
+assert.ok(fresh.accounts.some(item=>item.username==='nv.qa'&&item.passwordSet));
+assert.ok(fresh.accounts.every(item=>!Object.hasOwn(item,'password_hash')));
+const config=fresh.config;
+fresh=await post('rfm/config',{...config,method:'quantile'});
+assert.equal(fresh.config.method,'quantile');
+
+manager=await role('manager');
+assert.ok(!manager.accounts.length);
+await post('groups/save',group,403);
+manager=await post('customers/save',{code:'QA-CUSTOMER',name:'Công ty mô phỏng QA',sector:'Sản xuất',branch:'NAM',owner:'',create:true});
+let customer=manager.customers.find(item=>item.code==='QA-CUSTOMER');
+assert.equal(customer.owner,null);
+manager=await post('customers/assign',{code:customer.code,owner:'nv.qa',revision:customer.revision,create:false});
+customer=manager.customers.find(item=>item.code==='QA-CUSTOMER');
+assert.equal(customer.owner,'nv.qa');
+const quote={create:true,customer:'QA-CUSTOMER',created:'2026-11-29',expires:'2026-12-31',status:'draft',note:'Báo giá mô phỏng.',lines:[{sku:'QA-SKU',qty:2,price:8600000,discount:10}]};
+manager=await post('quotes/save',quote);
+let saved=manager.quotes.find(item=>item.customer===quote.customer);
+assert.equal(saved.total,15480000);
+manager=await post('quotes/save',{...quote,create:false,code:saved.code,revision:saved.revision,status:'sent'});
+saved=manager.quotes.find(item=>item.customer===quote.customer);
+manager=await post('quotes/save',{...quote,create:false,code:saved.code,revision:saved.revision,status:'accepted'});
+assert.equal(manager.quotes.find(item=>item.code===saved.code).status,'accepted');
+await post('quotes/save',{...quote,create:false,code:saved.code,revision:manager.quotes.find(item=>item.code===saved.code).revision,status:'sent'},422);
+await post('payments/save',{order:'DKB-202611-009',date:'2026-11-30',amount:1000,method:'transfer'},403);
+
+const accountant=await role('ketoan');
+assert.equal(accountant.profile.canImport,true);
+assert.equal(accountant.profile.canAnalyze,false);
+assert.equal(accountant.quotes.length,0);
+const invalid=sampleCsv.replace('5100000','5.100.000');
+assert.equal((await file('validate',invalid)).invalid,1);
+await file('commit',invalid,'bad.csv',422);
+const checked=await file('validate',sampleCsv);
+assert.deepEqual([checked.valid,checked.orderCount,checked.revenue],[3,2,24200000]);
+let imported=await file('commit',sampleCsv,'sale.csv',201);
+assert.ok(imported.workspace.rows.some(row=>row.order==='NHAP-MAU-001'));
+await file('commit',sampleCsv,'sale.csv',422);
+let xlsx=await expect(get('/templates/ban-hang-mau.xlsx'),200);
+assert.equal(xlsx[0],0x50);
+let workbookValidation=await file('validate',xlsx,'mau.xlsx');
+assert.equal(workbookValidation.total,3);
+assert.equal(workbookValidation.invalid,3);
+let plan=await post('payments/save',{order:'NHAP-MAU-001',date:'2026-11-30',amount:5000000,method:'transfer'});
+assert.ok(plan.payments.some(item=>item.order_code==='NHAP-MAU-001'&&item.amount===5000000));
+await post('payments/save',{order:'NHAP-MAU-001',date:'2026-11-30',amount:13000000,method:'transfer'},409);
+
+const ketoanWorkspace=await expect(get(),200);
+const canceledDemoOrder=ketoanWorkspace.rows.find(row=>row.status==='canceled').order;
+const activeDemoOrder=ketoanWorkspace.rows.find(row=>row.status!=='canceled'&&row.order.startsWith('DKB-')).order;
+await post('orders/delivery',{order:'NHAP-MAU-001',deliveryStatus:'delivered'},403);
+let revenueUpdate=await post('orders/revenue',{order:'NHAP-MAU-001',revenueRecorded:true});
+assert.ok(revenueUpdate.rows.some(row=>row.order==='NHAP-MAU-001'&&row.revenueRecorded===1));
+await post('orders/revenue',{order:canceledDemoOrder,revenueRecorded:true},422);
+await post('orders/revenue',{order:activeDemoOrder,revenueRecorded:true},404);
+
+manager=await role('manager');
+let deliveryUpdate=await post('orders/delivery',{order:'NHAP-MAU-001',deliveryStatus:'delivered'});
+assert.ok(deliveryUpdate.rows.some(row=>row.order==='NHAP-MAU-001'&&row.deliveryStatus==='delivered'));
+await post('orders/revenue',{order:'NHAP-MAU-001',revenueRecorded:true},403);
+
+let lanWorkspace=await role('lan');
+assert.ok(lanWorkspace.rows.some(row=>row.order==='NHAP-MAU-001'));
+await post('orders/delivery',{order:'NHAP-MAU-002',deliveryStatus:'delivered'},404);
+await post('orders/revenue',{order:'NHAP-MAU-001',revenueRecorded:true},403);
+lanWorkspace=await post('orders/delivery',{order:'NHAP-MAU-001',deliveryStatus:'pending'});
+assert.ok(lanWorkspace.rows.some(row=>row.order==='NHAP-MAU-001'&&row.deliveryStatus==='pending'));
+
+const scoped=await post('login',{username:'nv.qa',password:credential});
+assert.deepEqual(scoped.customers.map(item=>item.code),['QA-CUSTOMER']);
+assert.equal(scoped.quotes.length,1);
+assert.equal(scoped.payments.length,0);
+assert.equal(scoped.profile.canImport,true);
+const customCsv='MaDonHang,NgayBan,MaKhachHang,MaSanPham,SoLuong,DonGia,MaChiNhanh,TrangThai\nQA-TXN-1,2026-11-29,QA-CUSTOMER,QA-SKU,3,8600000,NAM,completed';
+assert.equal((await file('validate',customCsv.replace('QA-CUSTOMER','KH-002'))).invalid,1);
+imported=await file('commit',customCsv,'qa.csv',201);
+assert.deepEqual(imported.workspace.rows.map(row=>row.order),['QA-TXN-1']);
+await post('customers/assign',{code:'QA-CUSTOMER',owner:'minh',revision:customer.revision},403);
+await post('rfm/run',{start:'2026-01-01',end:'2026-11-30',asOf:'2026-11-30',branch:'NAM'},403);
+
+manager=await role('manager');
+let run=await post('rfm/run',{start:'2026-01-01',end:'2026-11-30',asOf:'2026-11-30',branch:'NAM'},201);
+assert.ok(run.results.some(item=>item.code==='QA-CUSTOMER'&&item.f===1&&item.m===25800000&&item.r===1));
+assert.equal(run.run.settings.method,'quantile');
+let staff=await role('lan');
+assert.ok(staff.rows.every(row=>staff.customers.some(customer=>customer.code===row.customer)));
+assert.ok(!staff.customers.some(item=>item.owner!=='lan'));
+assert.equal(staff.profile.canImport,false);
+let staffRun=await expect(get('/api/rfm/run?id='+run.run.id),200);
+assert.ok(staffRun.results.length>0 && staffRun.results.every(item=>staff.customers.some(customer=>customer.code===item.code)));
+assert.ok(!staffRun.results.some(item=>item.code==='QA-CUSTOMER'));
+manager=await role('manager');
+await post('customers/assign',{code:'QA-CUSTOMER',owner:'lan',revision:customer.revision,create:false});
+staff=await role('lan');
+assert.ok(staff.rows.some(row=>row.order==='QA-TXN-1'));
+staffRun=await expect(get('/api/rfm/run?id='+run.run.id),200);
+assert.ok(staffRun.results.some(item=>item.code==='QA-CUSTOMER'));
+const lanAccount=editAccount('lan','sales','Nguyễn Lan');
+const employeeCookie=cookie;
+await post('password/request',{note:'Đổi mật khẩu trên tài khoản mẫu.'},201);
+await post('password/request',{note:''},409);
+const adminWorkspace=await role('admin');
+const request=adminWorkspace.accounts.find(item=>item.username==='lan').passwordRequest;
+assert.ok(request.id);
+assert.equal(request.source,'account');
+assert.equal(adminWorkspace.accounts.find(item=>item.username==='minh').passwordRequest,null);
+const temporary='Temporary-'+crypto.randomUUID();
+await post('account/save',{...editAccount('minh','sales','Trần Minh'),password:temporary,requestId:request.id},409);
+const updated=await post('account/save',{...lanAccount,password:temporary,requestId:request.id});
+assert.equal(updated.accounts.find(item=>item.username==='lan').passwordRequest,null);
+await post('account/save',{...lanAccount,password:temporary,requestId:request.id},409);
+cookie=employeeCookie;
+assert.deepEqual(await expect(get(),200),{locked:true,needsSetup:false});
+await post('login',{username:'lan',password:credential},401);
+let restricted=await post('login',{username:'LAN',password:temporary});
+assert.deepEqual(restricted,{mustChange:true,name:'Nguyễn Lan'});
+await expect(get('/api/rfm/run?id='+run.run.id),403);
+await post('password/change',{password:temporary,confirmation:temporary},422);
+const replacement='Replacement-'+crypto.randomUUID();
+const afterChange=await post('password/change',{password:replacement,confirmation:replacement});
+assert.equal(afterChange.profile.id,'lan');
+const openSession=cookie;
+await post('logout',{});
+assert.deepEqual(await expect(get(),200),{locked:true,needsSetup:false});
+cookie=openSession;
+assert.deepEqual(await expect(get(),200),{locked:true,needsSetup:false});
+await post('login',{username:'lan',password:temporary},401);
+await post('login',{username:'lan',password:replacement});
+await role('admin');
+const userSession=await role('nv.qa');
+assert.equal(userSession.profile.id,'nv.qa');
+const disabledSession=cookie;
+await role('admin');
+await post('account/save',editAccount('nv.qa','sales','Nhân viên mẫu',{enabled:false,import_allowed:true}));
+cookie=disabledSession;
+assert.deepEqual(await expect(get(),200),{locked:true,needsSetup:false});
+const denied=await post('login',{username:'nv.qa',password:credential},403);
+assert.match(denied.error,/tài khoản đang bị khóa/i);
+for (let i=0;i<5;i++) await post('login',{username:'minh',password:'wrong'},401);
+await post('login',{username:'minh',password:credential},429);
+await expect(call('/api/login',{method:'POST',payload:{username:'admin',password:credential},headers:{origin:'https://elsewhere.example'}}),403);
+const final=await role('admin');
+assert.ok(final.audit.some(item=>item.action==='Nhập dữ liệu bán hàng'));
+assert.ok(final.audit.some(item=>item.action==='Đặt lại mật khẩu'&&item.target==='lan'));
+assert.ok(final.audit.some(item=>item.action==='Cập nhật tình trạng giao hàng'&&item.target==='NHAP-MAU-001'));
+assert.ok(final.audit.some(item=>item.action==='Cập nhật ghi nhận doanh số'&&item.target==='NHAP-MAU-001'));
+
+await post('logout',{});
+cookie='';
+await post('password/recover',{username:' '},422);
+const recoveryPayload={username:' KETOAN '};
+const recoveries=await Promise.all([
+  call('/api/password/recover',{method:'POST',payload:recoveryPayload}),
+  call('/api/password/recover',{method:'POST',payload:recoveryPayload}),
+  call('/api/password/recover',{method:'POST',payload:{username:'unknown-user'}}),
+  call('/api/password/recover',{method:'POST',payload:{username:'nv.qa'}})
+]);
+for (const receipt of recoveries) {
+  assert.equal(receipt.status,202);
+  assert.deepEqual(receipt.data,recoveries[0].data);
+  assert.match(receipt.data.message,/xác minh/);
+  assert.deepEqual(Object.keys(receipt.data),['message']);
+}
+assert.equal(cookie,'');
+assert.deepEqual(await expect(get(),200),{locked:true,needsSetup:false});
+await expect(call('/api/password/recover',{method:'POST',payload:recoveryPayload,headers:{origin:'https://elsewhere.example'}}),403);
+await post('account/save',{},401);
+
+const recoveryWorkspace=await role('admin');
+const recoveryRequest=recoveryWorkspace.accounts.find(item=>item.username==='ketoan').passwordRequest;
+assert.ok(recoveryRequest?.id);
+assert.equal(recoveryRequest.source,'recovery');
+assert.equal(recoveryWorkspace.accounts.find(item=>item.username==='nv.qa').passwordRequest,null);
+const recoveryRows=await env.DB.prepare('SELECT COUNT(*) AS total FROM password_requests WHERE username=?').bind('ketoan').first();
+assert.equal(recoveryRows.total,1);
+const recoveryAudit=recoveryWorkspace.audit.filter(item=>item.target==='ketoan'&&item.note==='Gửi từ màn hình đăng nhập');
+assert.equal(recoveryAudit.length,1);
+assert.equal(recoveryAudit[0].actor,'Khách chưa đăng nhập');
+
+const recoveryTemporary='Temporary-'+crypto.randomUUID();
+const recoveryReset=editAccount('ketoan','accounting','Kế toán Đại Kinh Bắc',{password:recoveryTemporary,requestId:recoveryRequest.id});
+await post('login',{username:'lan',password:replacement});
+await post('account/save',{...recoveryReset,identityVerified:true},403);
+await role('admin');
+await post('account/save',recoveryReset,422);
+const recoveryAdmin=await post('account/save',{...recoveryReset,identityVerified:true});
+assert.equal(recoveryAdmin.accounts.find(item=>item.username==='ketoan').passwordRequest,null);
+await post('login',{username:'ketoan',password:credential},401);
+assert.deepEqual(await post('login',{username:'ketoan',password:recoveryTemporary}),{mustChange:true,name:'Kế toán Đại Kinh Bắc'});
+await post('import/validate',{},403);
+const recoveryReplacement='Replacement-'+crypto.randomUUID();
+const recovered=await post('password/change',{password:recoveryReplacement,confirmation:recoveryReplacement});
+assert.equal(recovered.profile.id,'ketoan');
+await post('logout',{});
+await post('login',{username:'ketoan',password:recoveryTemporary},401);
+assert.equal((await post('login',{username:'ketoan',password:recoveryReplacement})).profile.id,'ketoan');
+console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes and six business modules.');

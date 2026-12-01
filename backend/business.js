@@ -1,0 +1,662 @@
+const roles = {
+  admin:'Quản trị viên', manager:'Trưởng phòng kinh doanh', sales:'Nhân viên kinh doanh', accounting:'Kế toán'
+};
+const branches = [{code:'BAC',name:'Miền Bắc'},{code:'NAM',name:'Miền Nam'}];
+const sectors = ['Sản xuất','Thương mại','Chế tạo máy','Dịch vụ kỹ thuật','Khác'];
+const paymentMethods = { transfer:'Chuyển khoản', cash:'Tiền mặt', other:'Khác' };
+const orderStatuses = { pending:'Mới', confirmed:'Đã xác nhận', completed:'Hoàn thành', canceled:'Đã hủy' };
+const deliveryStatuses = { delivered:'Hoàn thành', pending:'Chưa hoàn thành' };
+const standardGroups = categories.map((name,index) => ({code:['DONG-CO','HOP-SO','BIEN-TAN','NHONG-XICH','KHAC'][index],name,notes:'',enabled:1,revision:''}));
+const groupCodeByName = new Map(standardGroups.map(group => [group.name,group.code]));
+const extraDemoSkus = [
+  {code:'BRG-001',name:'Vòng bi chặn',category:'Khác',price:185000},
+  {code:'BRG-002',name:'Vòng bi chặn',category:'Khác',price:210000}
+];
+const standardProductLines = [
+  {code:'PRD-MTR-075',name:'Động cơ giảm tốc 0.75 kW',group:'Động cơ giảm tốc'},
+  {code:'PRD-MTR-150',name:'Động cơ giảm tốc 1.5 kW',group:'Động cơ giảm tốc'},
+  {code:'PRD-MTR-220',name:'Động cơ giảm tốc 2.2 kW',group:'Động cơ giảm tốc'},
+  {code:'PRD-MTR-370',name:'Động cơ giảm tốc 3.7 kW',group:'Động cơ giảm tốc'},
+  {code:'PRD-GBX-NMRV',name:'Hộp số trục vít NMRV',group:'Hộp số'},
+  {code:'PRD-INV-075',name:'Biến tần 0.75 kW',group:'Biến tần'},
+  {code:'PRD-INV-220',name:'Biến tần 2.2 kW',group:'Biến tần'},
+  {code:'PRD-INV-550',name:'Biến tần 5.5 kW',group:'Biến tần'},
+  {code:'PRD-SPR-040',name:'Nhông xích tải 40 răng',group:'Nhông xích'},
+  {code:'PRD-CHN-080',name:'Xích con lăn 08B',group:'Nhông xích'},
+  {code:'PRD-BRG-A',name:'Vòng bi chặn',group:'Khác'},
+  {code:'PRD-BRG-B',name:'Vòng bi chặn',group:'Khác'}
+].map(item => ({code:item.code,name:item.name,group_code:groupCodeByName.get(item.group) ?? 'KHAC',enabled:1,revision:''}));
+const skuProductCode = {
+  'MTR-075':'PRD-MTR-075','MTR-150':'PRD-MTR-150','MTR-220':'PRD-MTR-220','MTR-370':'PRD-MTR-370',
+  'GBX-050':'PRD-GBX-NMRV','GBX-063':'PRD-GBX-NMRV','GBX-090':'PRD-GBX-NMRV',
+  'INV-075':'PRD-INV-075','INV-220':'PRD-INV-220','INV-550':'PRD-INV-550',
+  'SPR-040':'PRD-SPR-040','CHN-080':'PRD-CHN-080',
+  'BRG-001':'PRD-BRG-A','BRG-002':'PRD-BRG-B'
+};
+const starterAccounts = [
+  {username:'admin',name:'Quản trị hệ thống',role:'admin'},
+  {username:'manager',name:'Trưởng phòng Kinh doanh',role:'manager'},
+  {username:'lan',name:'Nguyễn Lan',role:'sales'},
+  {username:'minh',name:'Trần Minh',role:'sales'},
+  {username:'ketoan',name:'Kế toán Đại Kinh Bắc',role:'accounting'}
+].map(account => ({...account,enabled:1,import_allowed:0,analyze_allowed:1,password_hash:'',salt:'',auth_version:'',must_change_password:0}));
+const starterCustomers = customers.map((item,index) => ({
+  ...item, branch:index % 4 < 2 ? 'BAC' : 'NAM', sector:sectors[index % 4],
+  contact:'', phone:'', email:'', address:'', revision:''
+}));
+const starterOwnership = new Map(starterCustomers.map(item => [item.code,item]));
+const archivedOrders = sales.map(row => {
+  const index = +row.order.slice(-3);
+  const status = index % 29 === 0 ? 'canceled' : index % 23 === 0 ? 'pending' : index % 17 === 0 ? 'confirmed' : 'completed';
+  return { ...row, branch:starterOwnership.get(row.customer).branch, status,
+    deliveryStatus: status === 'canceled' ? null : index % 13 === 0 ? null : index % 11 === 0 ? 'pending' : 'delivered',
+    revenueRecorded: status === 'canceled' ? null : index % 19 === 0 ? null : index % 7 === 0 ? 0 : 1 };
+});
+
+const allowedBranch = value => branches.some(item => item.code === value);
+const nowIso = () => new Date().toISOString();
+const dbRows = async (db,sql,...args) => (await (args.length ? db.prepare(sql).bind(...args) : db.prepare(sql)).all()).results;
+const baseView = account => {
+  const initials = account.name.split(/\s+/).slice(-2).map(word => word[0]).join('').toUpperCase().slice(0,2);
+  return {
+    id:account.username, name:account.name, initials, role:account.role, label:roles[account.role],
+    scope:account.role === 'sales' ? 'Khách hàng ' + account.name.split(' ').at(-1) + ' phụ trách' :
+      account.role === 'admin' ? 'Quản trị và đối soát kỹ thuật' : account.role === 'accounting' ? 'Nhập liệu, giao dịch và công nợ' : 'Toàn bộ khách hàng',
+    canImport:account.role === 'accounting' || (account.role === 'sales' && !!account.import_allowed),
+    canAnalyze:account.role==='manager'||(account.role==='sales'&&!!account.analyze_allowed),
+    canCustomers:['manager','sales'].includes(account.role),
+    canProducts:['manager','sales','admin'].includes(account.role),
+    canQuotes:['manager','sales'].includes(account.role),
+    canFinance:['manager','accounting'].includes(account.role)
+  };
+};
+function requireRole(account,...allowed) {
+  if (!allowed.includes(account.role)) throw new HttpError(403,'Vai trò hiện tại chưa được cấp quyền thực hiện thao tác này.');
+}
+function asText(value,limit=120) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (text.length > limit || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(text)) throw new HttpError(422,'Một trường văn bản vượt quá độ dài cho phép hoặc chứa ký tự không hợp lệ.');
+  return text;
+}
+function asCode(value) {
+  const code = asText(value,30).toUpperCase();
+  if (!isCode(code)) throw new HttpError(422,'Mã cần bắt đầu bằng chữ hoặc số và chỉ chứa ký tự hợp lệ.');
+  return code;
+}
+function asInteger(value,min,max) {
+  if ((typeof value !== 'number' && typeof value !== 'string') || String(value).trim() === '' || !Number.isSafeInteger(Number(value)) || +value < min || +value > max) {
+    throw new HttpError(422,'Giá trị số nằm ngoài phạm vi hợp lệ.');
+  }
+  return +value;
+}
+function auditRow(db,actor,action,target,note='') {
+  return db.prepare('INSERT INTO dkb_audit VALUES (?,?,?,?,?,?)').bind(crypto.randomUUID(),nowIso(),actor,action,target,note);
+}
+function mergeByCode(base, legacy, overrides) {
+  const map = new Map();
+  for (const item of [...base,...legacy,...overrides]) map.set(item.code, {...map.get(item.code),...item});
+  return map;
+}
+async function accountDirectory(db) {
+  const overrides = await dbRows(db,'SELECT * FROM dkb_accounts');
+  const users = new Map(starterAccounts.map(item => [item.username,item]));
+  for (const account of overrides) users.set(account.username,{...users.get(account.username),...account});
+  return users;
+}
+async function findAccount(db, username) {
+  const item = starterAccounts.find(account => account.username === username);
+  const override = await db.prepare('SELECT * FROM dkb_accounts WHERE username=?').bind(username).first();
+  return override ? {...item,...override} : item ?? null;
+}
+async function catalog(db) {
+  const [legacyCustomers,customerUpdates,legacyProducts,productUpdates,groupUpdates,productLineUpdates] = await Promise.all([
+    dbRows(db,'SELECT * FROM customers'), dbRows(db,'SELECT * FROM customer_directory'),
+    dbRows(db,'SELECT * FROM products'), dbRows(db,'SELECT * FROM product_directory'), dbRows(db,'SELECT * FROM product_groups'),
+    dbRows(db,'SELECT * FROM product_lines')
+  ]);
+  const groupMap = mergeByCode(standardGroups,[],groupUpdates);
+  const productLineMap = mergeByCode(standardProductLines,[],productLineUpdates);
+  const legacyCustomerRows = legacyCustomers
+    .filter(item => !starterOwnership.has(item.code))
+    .map(item => ({branch:'BAC',sector:'Khác',contact:'',phone:'',email:'',address:'',revision:'',...item}));
+  const customerMap = mergeByCode(starterCustomers,legacyCustomerRows,customerUpdates);
+  const originalByName = new Map(standardGroups.map(group => [group.name,group]));
+  const seededProducts = [...products,...extraDemoSkus].map(item => ({
+    code:item.code,name:item.name,group_code:originalByName.get(item.category)?.code ?? 'KHAC',
+    unit:'Cái',specs:'',enabled:1,price:item.price,revision:'',product_code:skuProductCode[item.code] ?? null
+  }));
+  const knownSku = new Set(seededProducts.map(item => item.code));
+  const legacyProductRows = legacyProducts.filter(item => !knownSku.has(item.code)).map(item => ({
+    code:item.code,name:item.name,group_code:originalByName.get(item.category)?.code ?? 'KHAC',unit:'Cái',
+    specs:'',enabled:1,price:null,revision:''
+  }));
+  const productMap = mergeByCode(seededProducts,legacyProductRows,productUpdates);
+  for (const product of productMap.values()) {
+    const group = groupMap.get(product.group_code);
+    product.category = group?.name ?? 'Khác';
+    product.groupEnabled = group?.enabled ?? 0;
+    const line = product.product_code ? productLineMap.get(product.product_code) : null;
+    product.productCode = line ? line.code : null;
+    product.productName = line?.name ?? null;
+    product.productEnabled = line?.enabled ?? 0;
+  }
+  return {customerMap,productMap,groupMap,productLineMap};
+}
+function canSeeCustomer(account,customer) {
+  return !!customer && (account.role !== 'sales' || customer.owner === account.username);
+}
+function permittedCustomer(account, customerMap, code) {
+  const customer = customerMap.get(code);
+  if (!canSeeCustomer(account,customer)) throw new HttpError(404,'Không tìm thấy khách hàng trong phạm vi được cấp.');
+  return customer;
+}
+
+async function allSales(db,account,customerMap) {
+  const salesScope = account.role === 'sales';
+  const query = 'SELECT l.order_code AS "order", o.sale_date AS date, o.customer, l.line_code AS line, l.sku, l.quantity AS qty, l.unit_price AS price, o.branch, o.status, o.delivery_status AS deliveryStatus, o.revenue_recorded AS revenueRecorded FROM sales_lines l JOIN orders o ON o.code=l.order_code JOIN customers c ON c.code=o.customer LEFT JOIN customer_directory d ON d.code=o.customer';
+  const scopedQuery = query + ' WHERE (CASE WHEN d.code IS NULL THEN c.owner ELSE d.owner END) = ?';
+  const imports = salesScope ? await dbRows(db,scopedQuery,account.username) : await dbRows(db,query);
+  return [...archivedOrders.filter(row => canSeeCustomer(account,customerMap.get(row.customer))),...imports]
+    .filter(row => canSeeCustomer(account,customerMap.get(row.customer)));
+}
+
+async function getConfig(db) {
+  const item = await db.prepare('SELECT value, revision FROM analytics_settings WHERE id=?').bind('rfm').first();
+  return item ? {...JSON.parse(item.value),revision:item.revision} : {...rfmDefaults,revision:''};
+}
+function decodeQuote(item) {
+  return {...item,lines:JSON.parse(item.lines)};
+}
+function demoQuotes(customerMap,productMap) {
+  return [['BG-DEMO-001','KH-001','MTR-150','sent'], ['BG-DEMO-002','KH-002','INV-220','draft']].map(([code,customer,sku,status]) => {
+    const product = products.find(item=>item.code===sku);
+    return {code,customer,created:'2026-11-25',expires:'2026-12-15',creator:customerMap.get(customer)?.owner ?? 'manager',status,note:'Thiết bị truyền động theo yêu cầu.',revision:'',
+      lines:[{sku,name:product.name,qty:2,price:product.price,discount:0,total:2*product.price}], total:2*product.price};
+  });
+}
+
+async function paymentList(db,rows) {
+  const amounts = new Map();
+  for (const row of rows) {
+    if (!validSale(row)) continue;
+    const entry = amounts.get(row.order) ?? {total:0,date:row.date};
+    entry.total += rowValue(row);
+    amounts.set(row.order,entry);
+  }
+  const posted = await dbRows(db,'SELECT * FROM payments ORDER BY date DESC,id');
+  const synthetic = [];
+  for (const [order, entry] of amounts.entries()) {
+    const n = +order.slice(-3);
+    if (!order.startsWith('DKB-') || entry.total <= 0 || n % 9 === 0) continue;
+    synthetic.push({id:'MP-' + order,order_code:order,date:entry.date,amount:n % 5 ? entry.total : Math.floor(entry.total/2),method:'transfer',note:'Thanh toán mô phỏng',actor:'ketoan'});
+  }
+  return [...posted,...synthetic].filter(item => amounts.has(item.order_code));
+}
+
+async function readBusinessWorkspace(db,account) {
+  const profile = baseView(account);
+  const [directory,users,config] = await Promise.all([catalog(db),accountDirectory(db),getConfig(db)]);
+  const {customerMap,productMap,groupMap,productLineMap} = directory;
+  const rows = await allSales(db,account,customerMap);
+  const allowedCustomers = [...customerMap.values()].filter(c => canSeeCustomer(account,c));
+  const allowedIds = new Set(allowedCustomers.map(c => c.code));
+  const allowedBranches = new Set([...allowedCustomers.map(c => c.branch),...rows.map(row => row.branch)]);
+  const openRequests = account.role === 'admin'
+    ? await dbRows(db,'SELECT id,username,requested_at,note,source FROM password_requests WHERE completed_at IS NULL ORDER BY requested_at')
+    : await dbRows(db,'SELECT id,username,requested_at,note,source FROM password_requests WHERE username=? AND completed_at IS NULL',account.username);
+  const requestsByUser = new Map(openRequests.map(item=>[item.username,item]));
+  const quoteItems = !profile.canQuotes ? [] : account.role === 'sales' ? await dbRows(db,
+    'SELECT q.* FROM quotes q LEFT JOIN customer_directory d ON d.code=q.customer LEFT JOIN customers c ON c.code=q.customer WHERE d.owner=? OR (d.code IS NULL AND c.owner=?) OR (d.code IS NULL AND c.code IS NULL) ORDER BY q.created DESC,q.code DESC',
+    account.username, account.username) : await dbRows(db,'SELECT * FROM quotes ORDER BY created DESC,code DESC');
+  const quoteMap = profile.canQuotes ? mergeByCode(demoQuotes(customerMap,productMap),[],quoteItems.map(decodeQuote)) : new Map();
+  const periods = profile.canAnalyze ? await dbRows(db,'SELECT id,start_date,end_date,as_of,branch,product,created FROM rfm_runs ORDER BY created DESC,id DESC LIMIT 30') : [];
+  const ownerNames = Object.fromEntries([...users.values()].filter(user => user.role === 'sales').map(user => [user.username,user.name]));
+  return {
+    profile, passwordRequest:requestsByUser.get(account.username) ?? null,
+    rows, customers:allowedCustomers, products:[...productMap.values()], groups:[...groupMap.values()],
+    productLines:[...productLineMap.values()].map(line => ({...line, groupName:groupMap.get(line.group_code)?.name ?? 'Khác'})),
+    categories:[...groupMap.values()].map(group => group.name), branches:branches.filter(branch => account.role !== 'sales' || allowedBranches.has(branch.code)),
+    sectors, ownerNames, date:rows.reduce((last,row) => row.date > last ? row.date : last,snapshotDate),
+    batches:profile.canImport || account.role === 'admin'
+      ? await (account.role === 'sales' ?
+        dbRows(db,'SELECT filename,created_at AS date,lines,orders,operator FROM batches WHERE operator=? ORDER BY created_at DESC LIMIT 40',account.username) :
+        dbRows(db,'SELECT filename,created_at AS date,lines,orders,operator FROM batches ORDER BY created_at DESC LIMIT 40')) : [],
+    quotes:[...quoteMap.values()].filter(item => allowedIds.has(item.customer)),
+    payments:profile.canFinance ? await paymentList(db,rows) : [],
+    accounts:account.role === 'admin' ? [...users.values()].map(({username,name,role,enabled,import_allowed,analyze_allowed,password_hash}) => ({
+      username,name,role,enabled,import_allowed,analyze_allowed,passwordSet:!!password_hash,passwordRequest:requestsByUser.get(username) ?? null
+    })) : [],
+    salespeople:account.role === 'manager' ? [...users.values()].filter(user => user.role === 'sales' && user.enabled).map(({username,name}) => ({username,name})) : [],
+    audit:account.role === 'admin' ? await dbRows(db,'SELECT at,actor,action,target,note FROM dkb_audit ORDER BY at DESC,id DESC LIMIT 80') : [],
+    prices:profile.canProducts ? await dbRows(db,'SELECT * FROM price_changes ORDER BY at DESC LIMIT 150') : [],
+    periods, config
+  };
+}
+
+const revisionChanges = result => Number(result.meta?.changes ?? result.changes ?? 0);
+const fieldsByTable = {
+  customer_directory:['code','name','owner','sector','contact','phone','email','address','branch','revision'],
+  product_directory:['code','name','group_code','unit','specs','enabled','price','product_code','revision'],
+  product_groups:['code','name','notes','enabled','revision'],
+  product_lines:['code','name','group_code','enabled','revision'],
+  quotes:['code','customer','created','expires','creator','status','lines','note','total','revision'],
+  analytics_settings:['id','value','revision']
+};
+async function saveRecord(db,table,record,previous,actor,action,note='',extras=[]) {
+  const fields = fieldsByTable[table];
+  const key = fields[0];
+  const updated = {...record, revision:crypto.randomUUID()};
+  const set = fields.slice(1).map(field => field + '=excluded.' + field).join(',');
+  const statement = db.prepare('INSERT INTO ' + table + '(' + fields.join(',') + ') VALUES (' + fields.map(() => '?').join(',') +
+    ') ON CONFLICT(' + key + ') DO UPDATE SET ' + set + ' WHERE ' + table + '.revision=?')
+    .bind(...fields.map(field => updated[field]),previous ?? '');
+  const audit = db.prepare('INSERT INTO dkb_audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM '+table+' WHERE '+key+'=? AND revision=?)')
+    .bind(crypto.randomUUID(),nowIso(),actor,action,record[key],note,record[key],updated.revision);
+  const results = await db.batch([statement, audit, ...extras.map(make => make(updated.revision))]);
+  if (!revisionChanges(results[0])) throw new HttpError(409,'Bản ghi đã thay đổi. Hãy tải lại dữ liệu trước khi lưu.');
+  return updated;
+}
+
+function verifiedRevision(current,data) {
+  if (current && data.revision !== current.revision) throw new HttpError(409,'Bản ghi đã thay đổi. Tải lại dữ liệu trước khi lưu.');
+}
+
+async function updateCustomer(db,account,directory,data,assignOnly) {
+  requireRole(account,...(assignOnly ? ['manager'] : ['manager','sales']));
+  const {customerMap} = directory;
+  const code = asCode(data.code);
+  const current = customerMap.get(code);
+  if (data.create && current) throw new HttpError(409,'Mã khách hàng đã tồn tại.');
+  if (!data.create || assignOnly) permittedCustomer(account,customerMap,code);
+  verifiedRevision(current,data);
+  let owner = current?.owner ?? (account.role === 'sales' ? account.username : null);
+  if (assignOnly || (data.create && account.role === 'manager')) {
+    owner = asText(data.owner,32) || null;
+    if (owner) {
+      const eligible = await findAccount(db,owner);
+      if (eligible?.role !== 'sales' || !eligible.enabled) throw new HttpError(422,'Nhân viên nhận phân công cần có tài khoản đang hoạt động.');
+    }
+  }
+  if (assignOnly) return saveRecord(db,'customer_directory',{...current,owner},current.revision,account.username,'Đổi người phụ trách',owner ?? 'Chưa phân công');
+
+  const name = asText(data.name);
+  const sector = asText(data.sector,32);
+  const branch = asText(data.branch,4);
+  const phone = asText(data.phone,32);
+  const email = asText(data.email);
+  if (!name || !sectors.includes(sector) || !allowedBranch(branch) || (phone && !/^[+\d() .-]{7,32}$/.test(phone)) ||
+      (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
+    throw new HttpError(422,'Hãy kiểm tra tên, lĩnh vực, chi nhánh, số điện thoại và email.');
+  }
+  return saveRecord(db,'customer_directory',{
+    code,name,owner,sector,branch,phone,email,contact:asText(data.contact),address:asText(data.address,250)
+  },current?.revision,account.username,current ? 'Sửa hồ sơ khách hàng' : 'Thêm khách hàng');
+}
+
+async function updateGroup(db,account,directory,data) {
+  requireRole(account,'admin');
+  const code = asCode(data.code);
+  const current = directory.groupMap.get(code);
+  if (data.create === !!current) throw new HttpError(409,'Mã nhóm đã tồn tại hoặc không còn khả dụng.');
+  verifiedRevision(current,data);
+  const name = asText(data.name,70);
+  if (!name || [...directory.groupMap.values()].some(group => group.code !== code && group.name.localeCompare(name,'vi',{sensitivity:'accent'}) === 0)) {
+    throw new HttpError(422,'Tên nhóm cần có giá trị và không trùng nhóm khác.');
+  }
+  return saveRecord(db,'product_groups',{code,name,notes:asText(data.notes,250),enabled:data.enabled ? 1 : 0},current?.revision,account.username,current ? 'Cập nhật nhóm hàng' : 'Thêm nhóm hàng');
+}
+
+async function updateProduct(db,account,directory,data,priceOnly) {
+  requireRole(account,'admin');
+  const code = asCode(data.code);
+  const current = directory.productMap.get(code);
+  if (priceOnly ? !current : data.create === !!current) throw new HttpError(409,'Mã sản phẩm đã tồn tại hoặc không còn khả dụng.');
+  verifiedRevision(current,data);
+  if (priceOnly) {
+    const price = asInteger(data.price,0,100000000);
+    if (price === current.price) throw new HttpError(422,'Đơn giá mới phải khác đơn giá hiện hành.');
+    return saveRecord(db,'product_directory',{...current,price},current.revision,account.username,'Cập nhật đơn giá',
+      String(price),[revision => db.prepare('INSERT INTO price_changes SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM product_directory WHERE code=? AND revision=?)')
+        .bind(crypto.randomUUID(),code,current.price,price,nowIso(),account.username,code,revision)]);
+  }
+
+  const name = asText(data.name);
+  const unit = asText(data.unit,24);
+  const group = directory.groupMap.get(data.group_code);
+  if (!name || !unit || !group || (!group.enabled && current?.group_code !== group.code)) {
+    throw new HttpError(422,'Cần tên, đơn vị tính và nhóm sản phẩm đang hoạt động.');
+  }
+  const productCode = asText(data.product_code,30).toUpperCase() || null;
+  if (productCode) {
+    const line = directory.productLineMap.get(productCode);
+    if (!line || line.group_code !== group.code) throw new HttpError(422,'Sản phẩm cần thuộc cùng nhóm với mã hàng.');
+  }
+  return saveRecord(db,'product_directory',{
+    code,name,group_code:group.code,unit,specs:asText(data.specs,250),enabled:data.enabled ? 1 : 0,price:current?.price ?? null,product_code:productCode
+  },current?.revision,account.username,current ? 'Cập nhật sản phẩm' : 'Thêm sản phẩm');
+}
+
+async function updateProductLine(db,account,directory,data) {
+  requireRole(account,'admin');
+  const code = asCode(data.code);
+  const current = directory.productLineMap.get(code);
+  if (data.create === !!current) throw new HttpError(409,'Mã sản phẩm đã tồn tại hoặc không còn khả dụng.');
+  verifiedRevision(current,data);
+  const name = asText(data.name,120);
+  const group = directory.groupMap.get(data.group_code);
+  if (!name || !group) throw new HttpError(422,'Cần tên sản phẩm và nhóm sản phẩm hợp lệ.');
+  return saveRecord(db,'product_lines',{code,name,group_code:group.code,enabled:data.enabled ? 1 : 0},current?.revision,account.username,current ? 'Cập nhật sản phẩm' : 'Thêm sản phẩm');
+}
+
+async function hashPassword(password,salt) {
+  const key = await crypto.subtle.importKey('raw',new TextEncoder().encode(password),{name:'PBKDF2'},false,['deriveBits']);
+  const result = await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:100000,salt:new TextEncoder().encode(salt)},key,256);
+  return Array.from(new Uint8Array(result), n => n.toString(16).padStart(2,'0')).join('');
+}
+function sameHash(actual,expected) {
+  if (actual.length !== expected.length) return false;
+  let difference = 0;
+  for (let i=0;i<actual.length;i++) difference |= actual.charCodeAt(i) ^ expected.charCodeAt(i);
+  return difference === 0;
+}
+const loginName = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
+const loginNameValid = value => /^[a-z][a-z0-9._-]{1,31}$/.test(value);
+const passwordValid = value => typeof value === 'string' && value.trim().length > 0 && value.length >= 10 && value.length <= 100;
+
+async function passwordFields(password) {
+  if (!passwordValid(password)) throw new HttpError(422,'Mật khẩu cần từ 10 đến 100 ký tự và có ký tự khác dấu cách.');
+  const salt=crypto.randomUUID();
+  return {salt,hash:await hashPassword(password,salt),version:crypto.randomUUID()};
+}
+
+async function bootstrapAdmin(db,data) {
+  if (data.password !== data.confirmation) throw new HttpError(422,'Hai mật khẩu không khớp.');
+  const {salt,hash,version}=await passwordFields(data.password);
+  const result=await db.prepare(`INSERT INTO dkb_accounts
+    (username,name,role,enabled,import_allowed,analyze_allowed,password_hash,salt,auth_version)
+    VALUES ('admin','Quản trị hệ thống','admin',1,0,1,?,?,?)
+    ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,salt=excluded.salt,auth_version=excluded.auth_version,
+    enabled=1,role='admin',failed=0,retry_at=0 WHERE dkb_accounts.password_hash=''`)
+    .bind(hash,salt,version).run();
+  if (!revisionChanges(result)) throw new HttpError(409,'Tài khoản quản trị đã được thiết lập. Hãy đăng nhập.');
+  return findAccount(db,'admin');
+}
+
+async function authenticateAccount(db,data) {
+  const username=loginName(data.username);
+  const password=data.password;
+  if (!username || typeof password!=='string' || !password.trim()) throw new HttpError(422,'Nhập tên đăng nhập và mật khẩu.');
+  if (!loginNameValid(username) || password.length>100) throw new HttpError(401,'Tên đăng nhập hoặc mật khẩu không đúng.');
+  const account=await findAccount(db,username);
+  if (account?.retry_at>clock()) throw new HttpError(429,'Đã có nhiều lần thử. Hãy thử lại sau 5 phút.');
+  const hash=await hashPassword(password,account?.salt || 'dkb-unknown-account');
+  if (!account?.password_hash || !sameHash(hash,account.password_hash)) {
+    if (account?.password_hash) {
+      await db.prepare('UPDATE dkb_accounts SET failed=CASE WHEN failed>=4 THEN 0 ELSE failed+1 END,retry_at=CASE WHEN failed>=4 THEN ? ELSE 0 END WHERE username=? AND auth_version=? AND retry_at<=?')
+        .bind(clock()+300,username,account.auth_version,clock()).run();
+    }
+    throw new HttpError(401,'Tên đăng nhập hoặc mật khẩu không đúng.');
+  }
+  const current=await findAccount(db,username);
+  if (!current || current.auth_version!==account.auth_version) throw new HttpError(401,'Thông tin tài khoản đã thay đổi. Hãy thử lại.');
+  if (!current.enabled) throw new HttpError(403,'Tài khoản đang bị khóa hoặc ngừng hoạt động. Hãy liên hệ quản trị viên.');
+  if (current.retry_at>clock()) throw new HttpError(429,'Đã có nhiều lần thử. Hãy thử lại sau 5 phút.');
+  await db.prepare('UPDATE dkb_accounts SET failed=0,retry_at=0 WHERE username=? AND auth_version=?')
+    .bind(username,current.auth_version).run();
+  return current;
+}
+
+async function recordPasswordRequest(db,username,note,source,actor) {
+  const id=crypto.randomUUID();
+  const insert=db.prepare(`INSERT INTO password_requests(id,username,requested_at,note,source)
+    SELECT ?,username,?,?,? FROM dkb_accounts WHERE username=? AND enabled=1 AND password_hash<>''
+    ON CONFLICT DO NOTHING`).bind(id,nowIso(),note,source,username);
+  const audit=db.prepare('INSERT INTO dkb_audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM password_requests WHERE id=?)')
+    .bind(crypto.randomUUID(),nowIso(),actor,'Yêu cầu đổi mật khẩu',username,source==='recovery'?'Gửi từ màn hình đăng nhập':'',id);
+  const [result]=await db.batch([insert,audit]);
+  return revisionChanges(result)>0;
+}
+
+async function submitPasswordRequest(db,account,data) {
+  const recorded=await recordPasswordRequest(db,account.username,asText(data.note,250),'account',account.username);
+  if (!recorded) throw new HttpError(409,'Tài khoản đã có yêu cầu đang chờ xử lý.');
+}
+
+async function requestPasswordRecovery(db,data) {
+  const username=loginName(data.username);
+  if (!loginNameValid(username)) throw new HttpError(422,'Hãy nhập tên đăng nhập hợp lệ.');
+  await recordPasswordRequest(db,username,'','recovery','Khách chưa đăng nhập');
+}
+
+async function changeTemporaryPassword(db,account,data) {
+  if (!account.must_change_password) throw new HttpError(403,'Hãy gửi yêu cầu đổi mật khẩu để quản trị viên xử lý.');
+  if (data.password !== data.confirmation) throw new HttpError(422,'Hai mật khẩu không khớp.');
+  if (!passwordValid(data.password)) throw new HttpError(422,'Mật khẩu cần từ 10 đến 100 ký tự.');
+  if (sameHash(await hashPassword(data.password,account.salt),account.password_hash)) {
+    throw new HttpError(422,'Mật khẩu mới cần khác mật khẩu tạm.');
+  }
+  const {salt,hash,version}=await passwordFields(data.password);
+  const update=db.prepare('UPDATE dkb_accounts SET password_hash=?,salt=?,auth_version=?,must_change_password=0,failed=0,retry_at=0 WHERE username=? AND auth_version=? AND enabled=1')
+    .bind(hash,salt,version,account.username,account.auth_version);
+  const audit=db.prepare('INSERT INTO dkb_audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM dkb_accounts WHERE username=? AND auth_version=?)')
+    .bind(crypto.randomUUID(),nowIso(),account.username,'Đặt mật khẩu mới',account.username,'',account.username,version);
+  const [result]=await db.batch([update,audit]);
+  if (!revisionChanges(result)) throw new HttpError(409,'Tài khoản đã thay đổi. Hãy đăng nhập lại.');
+  return findAccount(db,account.username);
+}
+
+async function setAccount(db,account,data) {
+  requireRole(account,'admin');
+  const username=loginName(data.username);
+  const name=asText(data.name);
+  const role=data.role;
+  const password=typeof data.password==='string' ? data.password : '';
+  if (!loginNameValid(username) || !name || !Object.hasOwn(roles,role)) throw new HttpError(422,'Tên đăng nhập, họ tên hoặc vai trò không hợp lệ.');
+  const previous=await findAccount(db,username);
+  if (data.create===!!previous) throw new HttpError(409,'Tài khoản đã tồn tại hoặc đã thay đổi.');
+  if ((username===account.username || username==='admin') && (!data.enabled || role!=='admin')) {
+    throw new HttpError(422,'Tài khoản quản trị đang sử dụng và tài khoản admin phải duy trì quyền quản trị.');
+  }
+  if (!previous?.password_hash && !password) throw new HttpError(422,'Cần cấp mật khẩu ban đầu cho tài khoản.');
+  const isReset=Boolean(password && previous?.password_hash);
+  const requestId=isReset && typeof data.requestId==='string' ? data.requestId : '';
+  if (isReset) {
+    const pending=await db.prepare('SELECT source FROM password_requests WHERE id=? AND username=? AND completed_at IS NULL').bind(requestId,username).first();
+    if (!pending) throw new HttpError(409,'Chỉ được đặt lại mật khẩu khi có yêu cầu đang chờ xử lý.');
+    if (pending.source==='recovery' && data.identityVerified!==true) {
+      throw new HttpError(422,'Hãy xác minh danh tính người yêu cầu trước khi cấp mật khẩu tạm.');
+    }
+    if (!passwordValid(password)) throw new HttpError(422,'Mật khẩu cần từ 10 đến 100 ký tự.');
+    if (sameHash(await hashPassword(password,previous.salt),previous.password_hash)) {
+      throw new HttpError(422,'Mật khẩu tạm cần khác mật khẩu đang dùng.');
+    }
+  }
+  const fields=password ? await passwordFields(password) :
+    {hash:previous.password_hash,salt:previous.salt,version:previous.auth_version};
+  const enabled=data.enabled ? 1 : 0;
+  const authVersion=!enabled && previous?.enabled && !password ? crypto.randomUUID() : fields.version;
+  const needsChange=isReset ? 1 : (previous?.must_change_password ?? 0);
+  const importAllowed=role==='sales' && data.import_allowed ? 1 : 0;
+  const analyzeAllowed=data.analyze_allowed===false ? 0 : 1;
+  const update='ON CONFLICT(username) DO UPDATE SET name=excluded.name,role=excluded.role,enabled=excluded.enabled,import_allowed=excluded.import_allowed,analyze_allowed=excluded.analyze_allowed,password_hash=excluded.password_hash,salt=excluded.salt,auth_version=excluded.auth_version,must_change_password=excluded.must_change_password,failed=0,retry_at=0 WHERE dkb_accounts.auth_version=?';
+  const base=`INSERT INTO dkb_accounts(username,name,role,enabled,import_allowed,analyze_allowed,password_hash,salt,auth_version,must_change_password)
+    SELECT ?,?,?,?,?,?,?,?,?,?`;
+  const predicate=isReset ? ' WHERE EXISTS(SELECT 1 FROM password_requests WHERE id=? AND username=? AND completed_at IS NULL)' : ' WHERE 1';
+  const args=[username,name,role,enabled,importAllowed,analyzeAllowed,fields.hash,fields.salt,authVersion,needsChange];
+  if (isReset) args.push(requestId,username);
+  if (!data.create) args.push(previous.auth_version);
+  const statement=db.prepare(base+predicate+(data.create?'':' '+update)).bind(...args);
+  const action=isReset?'Đặt lại mật khẩu':previous?'Cập nhật tài khoản':'Tạo tài khoản';
+  if (isReset) {
+    const complete=db.prepare(`UPDATE password_requests SET completed_at=?,completed_by=?
+      WHERE id=? AND completed_at IS NULL AND EXISTS(SELECT 1 FROM dkb_accounts WHERE username=? AND auth_version=?)`)
+      .bind(nowIso(),account.username,requestId,username,authVersion);
+    const audit=db.prepare('INSERT INTO dkb_audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM dkb_accounts WHERE username=? AND auth_version=?)')
+      .bind(crypto.randomUUID(),nowIso(),account.username,action,username,'',username,authVersion);
+    const [result]=await db.batch([statement,complete,audit]);
+    if (!revisionChanges(result)) throw new HttpError(409,'Yêu cầu hoặc tài khoản đã thay đổi. Hãy tải lại dữ liệu.');
+  } else {
+    const [result]=await db.batch([statement,auditRow(db,account.username,action,username,roles[role]+(enabled?' · Hoạt động':' · Khóa'))]);
+    if (!revisionChanges(result)) throw new HttpError(409,'Thông tin tài khoản đã thay đổi. Hãy tải lại dữ liệu.');
+  }
+}
+
+async function lookupQuote(db,directory,code) {
+  const saved = await db.prepare('SELECT * FROM quotes WHERE code=?').bind(code).first();
+  return saved ? decodeQuote(saved) : demoQuotes(directory.customerMap,directory.productMap).find(row => row.code === code);
+}
+async function updateQuote(db,account,directory,data) {
+  requireRole(account,'manager','sales');
+  const code = data.create ? 'BG-' + crypto.randomUUID().slice(0,12).toUpperCase() : asCode(data.code);
+  const current = data.create ? null : await lookupQuote(db,directory,code);
+  if (!current && !data.create) throw new HttpError(404,'Không tìm thấy báo giá.');
+  if (current) permittedCustomer(account,directory.customerMap,current.customer);
+  verifiedRevision(current,data);
+  const customer = asCode(data.customer);
+  permittedCustomer(account,directory.customerMap,customer);
+  const statuses = {
+    draft:['draft','sent'], sent:['sent','accepted','rejected'], accepted:[], rejected:[]
+  };
+  if (!(statuses[current?.status ?? 'draft'].includes(data.status))) throw new HttpError(422,'Không thể cập nhật báo giá ở trạng thái này.');
+  if (!validDate(data.created) || !validDate(data.expires) || data.created > data.expires ||
+      !Array.isArray(data.lines) || data.lines.length < 1 || data.lines.length > 40) {
+    throw new HttpError(422,'Kiểm tra ngày lập, hạn báo giá và số dòng sản phẩm.');
+  }
+  const used = new Set();
+  const lines = data.lines.map(line => {
+    const sku = asCode(line.sku);
+    const product = directory.productMap.get(sku);
+    if (!product || used.has(sku) || ((!product.enabled || !product.groupEnabled) && !current?.lines.some(item => item.sku === sku))) {
+      throw new HttpError(422,'Sản phẩm trong báo giá cần tồn tại, đang hoạt động và không trùng dòng.');
+    }
+    used.add(sku);
+    const qty = asInteger(line.qty,1,100000);
+    const price = asInteger(line.price,0,100000000);
+    const discount = asInteger(line.discount,0,100);
+    return {sku,name:product.name,qty,price,discount,total:Math.round(qty*price*(100-discount)/100)};
+  });
+  return saveRecord(db,'quotes',{
+    code,customer,created:data.created,expires:data.expires,creator:current?.creator ?? account.username,
+    status:data.status,lines:JSON.stringify(lines),note:asText(data.note,500),total:lines.reduce((sum,line) => sum+line.total,0)
+  },current?.revision,account.username,current ? 'Cập nhật báo giá' : 'Lập báo giá',data.status);
+}
+
+async function postPayment(db,account,directory,data) {
+  requireRole(account,'accounting');
+  const code = asCode(data.order);
+  const rows = (await allSales(db,account,directory.customerMap)).filter(row => row.order === code && validSale(row));
+  if (!rows.length) throw new HttpError(404,'Không tìm thấy đơn hợp lệ để ghi nhận thanh toán.');
+  const total = rows.reduce((sum,row) => sum+rowValue(row),0);
+  const seededPaid = (await paymentList(db,rows)).filter(row => row.id.startsWith('MP-')).reduce((sum,row) => sum+row.amount,0);
+  const date = data.date;
+  const amount = asInteger(data.amount,1,total || 1);
+  if (!validDate(date) || date < rows[0].date || !Object.hasOwn(paymentMethods,data.method)) {
+    throw new HttpError(422,'Ngày thanh toán phải từ ngày mua trở đi và cần có phương thức hợp lệ.');
+  }
+  const id = crypto.randomUUID();
+  const statement = db.prepare('INSERT INTO payments SELECT ?,?,?,?,?,?,? WHERE COALESCE((SELECT SUM(amount) FROM payments WHERE order_code=?),0) + ? <= ?')
+    .bind(id,code,date,amount,data.method,asText(data.note,250),account.username,code,amount,total-seededPaid);
+  const audit = db.prepare('INSERT INTO dkb_audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE id=?)')
+    .bind(crypto.randomUUID(),nowIso(),account.username,'Ghi nhận thanh toán',code,String(amount),id);
+  const [result] = await db.batch([statement,audit]);
+  if (!revisionChanges(result)) throw new HttpError(409,'Số tiền vượt quá công nợ còn lại. Hãy cập nhật dữ liệu và kiểm tra lại.');
+}
+
+async function setDeliveryStatus(db,account,directory,data) {
+  requireRole(account,'manager','sales');
+  const code = asCode(data.order);
+  const rows = (await allSales(db,account,directory.customerMap)).filter(row => row.order === code);
+  if (!rows.length) throw new HttpError(404,'Không tìm thấy đơn hàng trong phạm vi được cấp.');
+  if (rows[0].status === 'canceled') throw new HttpError(422,'Đơn đã hủy không thể cập nhật tình trạng giao hàng.');
+  if (!Object.hasOwn(deliveryStatuses,data.deliveryStatus)) throw new HttpError(422,'Tình trạng giao hàng không hợp lệ.');
+  const result = await db.prepare('UPDATE orders SET delivery_status=? WHERE code=?').bind(data.deliveryStatus,code).run();
+  if (!revisionChanges(result)) throw new HttpError(404,'Đơn demo không có bản ghi để cập nhật.');
+  await db.batch([auditRow(db,account.username,'Cập nhật tình trạng giao hàng',code,deliveryStatuses[data.deliveryStatus])]);
+}
+
+async function setRevenueRecorded(db,account,directory,data) {
+  requireRole(account,'accounting');
+  const code = asCode(data.order);
+  const rows = (await allSales(db,account,directory.customerMap)).filter(row => row.order === code);
+  if (!rows.length) throw new HttpError(404,'Không tìm thấy đơn hàng trong phạm vi được cấp.');
+  if (rows[0].status === 'canceled') throw new HttpError(422,'Đơn đã hủy không thể ghi nhận doanh số.');
+  if (typeof data.revenueRecorded !== 'boolean') throw new HttpError(422,'Tình trạng ghi doanh số không hợp lệ.');
+  const recorded = data.revenueRecorded ? 1 : 0;
+  const result = await db.prepare('UPDATE orders SET revenue_recorded=? WHERE code=?').bind(recorded,code).run();
+  if (!revisionChanges(result)) throw new HttpError(404,'Đơn demo không có bản ghi để cập nhật.');
+  await db.batch([auditRow(db,account.username,'Cập nhật ghi nhận doanh số',code,recorded ? 'Đã ghi' : 'Chưa ghi')]);
+}
+
+function rfmPeriod(data,directory) {
+  if (![data.start,data.end,data.asOf].every(validDate) || data.start > data.end || data.end > data.asOf ||
+      analyticsDay(data.end) - analyticsDay(data.start) > dayInMs * 3653) {
+    throw new HttpError(422,'Cần chọn ngày bắt đầu, ngày kết thúc và ngày đánh giá hợp lệ. Kỳ có độ dài tối đa 10 năm.');
+  }
+  const branch = asText(data.branch,4);
+  const product = asText(data.product,85);
+  if ((branch && !allowedBranch(branch)) || (product && !directory.productMap.has(product) &&
+      !(product.startsWith('group:') && [...directory.groupMap.values()].some(group => group.name === product.slice(6))))) {
+    throw new HttpError(422,'Chi nhánh hoặc sản phẩm không hợp lệ.');
+  }
+  return {start:data.start,end:data.end,asOf:data.asOf,branch,product};
+}
+function includesProduct(row,filter,productMap) {
+  return !filter || (filter.startsWith('group:') ? productMap.get(row.sku)?.category === filter.slice(6) : row.sku === filter);
+}
+
+async function saveRfm(db,account,directory,data) {
+  requireRole(account,'manager');
+  const period = rfmPeriod(data,directory);
+  const config = await getConfig(db);
+  const rows = (await allSales(db,account,directory.customerMap))
+    .filter(row => (!period.branch || row.branch === period.branch) && includesProduct(row,period.product,directory.productMap));
+  const result = calculateRfm(rows,period,config);
+  if (!result.length) throw new HttpError(422,'Không có giao dịch hợp lệ trong phạm vi phân tích.');
+  const id = crypto.randomUUID();
+  const statements = [db.prepare('INSERT INTO rfm_runs VALUES (?,?,?,?,?,?,?,?,?)')
+    .bind(id,period.start,period.end,period.asOf,period.branch,period.product,JSON.stringify(config),account.username,nowIso())];
+  appendInsert(db,statements,`INSERT INTO rfm_results SELECT value->>'$.id',value->>'$.code',value->>'$.last',
+    value->>'$.r',value->>'$.f',value->>'$.m',value->>'$.rScore',value->>'$.fScore',value->>'$.mScore',value->>'$.segment'
+    FROM json_each(?)`,result.map(row => ({id,...row})));
+  statements.push(auditRow(db,account.username,'Chạy phân khúc RFM',id,result.length + ' khách hàng'));
+  await db.batch(statements);
+  return id;
+}
+
+async function previewRfm(db,account,directory) {
+  requireRole(account,'manager','sales');
+  if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
+  const config=await getConfig(db);
+  const rows=await allSales(db,{role:'manager'},directory.customerMap);
+  const end=rows.reduce((last,row)=>row.date>last?row.date:last,snapshotDate);
+  const period={start:analyticsDate(analyticsDay(end)-364*dayInMs),end,asOf:end,branch:'',product:''};
+  return {
+    run:{id:'',start_date:period.start,end_date:period.end,as_of:period.asOf,branch:'',product:'',settings:config},
+    results:calculateRfm(rows,period,config).filter(item=>canSeeCustomer(account,directory.customerMap.get(item.code)))
+  };
+}
+async function readRfmRun(db,account,directory,id) {
+  requireRole(account,'manager','sales');
+  if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
+  const run = await db.prepare('SELECT * FROM rfm_runs WHERE id=?').bind(id).first();
+  if (!run) throw new HttpError(404,'Không tìm thấy kỳ RFM.');
+  const rows = await dbRows(db,'SELECT customer AS code,last_date AS last,r,f,m,r_score AS rScore,f_score AS fScore,m_score AS mScore,segment FROM rfm_results WHERE run_id=? ORDER BY m DESC,r',id);
+  return {run:{...run,settings:JSON.parse(run.settings)},results:rows.filter(row => canSeeCustomer(account,directory.customerMap.get(row.code)))
+    .map(row => ({...row,score:''+row.rScore+row.fScore+row.mScore}))};
+}
+async function saveRfmConfig(db,account,data) {
+  requireRole(account,'admin');
+  const previous = await getConfig(db);
+  verifiedRevision(previous,data);
+  const method = data.method;
+  const riskDays = asInteger(data.riskDays,1,1000);
+  const lostDays = asInteger(data.lostDays,riskDays+1,3650);
+  function thresholds(key,min,max) {
+    if (!Array.isArray(data[key]) || data[key].length !== 4) throw new HttpError(422,'Mỗi nhóm ngưỡng cần đúng bốn giá trị.');
+    return data[key].map((value,index,items) => asInteger(value,index ? +items[index-1]+1 : min,max));
+  }
+  if (!['fixed','quantile'].includes(method)) throw new HttpError(422,'Chọn phương pháp chấm điểm hợp lệ.');
+  const config = {method,riskDays,lostDays,percentiles:thresholds('percentiles',1,99),
+    recency:thresholds('recency',1,3650),frequency:thresholds('frequency',1,10000),monetary:thresholds('monetary',0,1e14)};
+  return saveRecord(db,'analytics_settings',{id:'rfm',value:JSON.stringify(config)},previous.revision,account.username,'Cập nhật quy tắc RFM',method);
+}
