@@ -145,7 +145,9 @@ const aliases = new Map([
   ['mahanghoa', 'masanpham'],
   ['sku', 'masanpham'],
   ['ngaydonhang', 'ngayban'],
-  ['ngaydat', 'ngayban']
+  ['ngaydat', 'ngayban'],
+  ['giatri', 'thanhtien'],
+  ['tongtien', 'thanhtien']
 ]);
 const seedOrderIds = new Set(sales.map(row => row.order));
 
@@ -158,6 +160,7 @@ async function validateCsv(db, csv, account) {
   const missing = required.filter(key => !columns.includes(key));
   if (missing.length) throw new HttpError(422, 'Thiếu cột bắt buộc. Hãy đối chiếu với tệp CSV mẫu.', missing);
   if (new Set(columns).size !== columns.length) throw new HttpError(422, 'Tiêu đề có cột bị trùng.');
+  const hasAmountColumn = columns.includes('thanhtien');
 
   const [ordersResult,{customerMap,productMap,groupMap}] = await Promise.all([
     dbRows(db,'SELECT code FROM orders'), catalog(db)
@@ -167,52 +170,74 @@ async function validateCsv(db, csv, account) {
   const seenCustomerCodes = new Set(customerMap.keys());
   const seenProductCodes = new Set(productMap.keys());
   const clean = [];
-  const errors = [];
+  const rows = [];
   const orderMap = new Map();
-  const linesSeen = new Set();
+  const linesSeenAt = new Map();
   const usedCustomers = new Map();
   const usedProducts = new Map();
+  let needsFix = 0;
+  let duplicates = 0;
 
   for (const record of records) {
-    const addError = message => errors.push('Dòng ' + record.line + ': ' + message);
+    const base = { line: record.line, order: '', lineCode: '', date: '', customer: '', sku: '', qty: null, price: null };
+    const fail = (column, message, status = 'needs-fix') => {
+      rows.push({ ...base, status, message: 'Cột ' + column + ': ' + message });
+      needsFix++;
+      if (status === 'duplicate') duplicates++;
+    };
     if (record.cells.length !== columns.length) {
-      addError('Số cột khác dòng tiêu đề.');
+      fail('(toàn dòng)', 'có ' + record.cells.length + ' cột, khác ' + columns.length + ' cột ở dòng tiêu đề.');
       continue;
     }
 
     const entry = Object.fromEntries(columns.map((key, index) => [key, record.cells[index]]));
-    const order = entry.madonhang.toUpperCase();
-    const customer = entry.makhachhang.toUpperCase();
-    const sku = entry.masanpham.toUpperCase();
-    const date = entry.ngayban;
-    const line = (entry.madong || sku).toUpperCase();
+    const order = (entry.madonhang || '').toUpperCase();
+    const customer = (entry.makhachhang || '').toUpperCase();
+    const sku = (entry.masanpham || '').toUpperCase();
+    const date = entry.ngayban || '';
+    const lineCode = (entry.madong || sku).toUpperCase();
+    base.order = order; base.lineCode = lineCode; base.date = date; base.customer = customer; base.sku = sku;
+    base.qty = entry.soluong ?? ''; base.price = entry.dongia ?? '';
+
+    if (!isCode(order)) { fail('MaDonHang', 'giá trị "' + (entry.madonhang || '') + '" không đúng định dạng mã. Dùng chữ/số, bắt đầu bằng chữ hoặc số.'); continue; }
+    if (!validDate(date)) { fail('NgayBan', 'giá trị "' + date + '" không hợp lệ. Dùng định dạng YYYY-MM-DD.'); continue; }
+    if (!isCode(customer)) { fail('MaKhachHang', 'giá trị "' + (entry.makhachhang || '') + '" không đúng định dạng mã.'); continue; }
+    if (!isCode(sku)) { fail('MaSanPham', 'giá trị "' + (entry.masanpham || '') + '" không đúng định dạng mã.'); continue; }
+    if (!isCode(lineCode)) { fail('MaDong', 'giá trị "' + (entry.madong || '') + '" không đúng định dạng mã.'); continue; }
+    if (!validNumber(entry.soluong, 1, 100000)) { fail('SoLuong', 'giá trị "' + (entry.soluong || '') + '" cần là số nguyên từ 1 đến 100.000.'); continue; }
+    if (!validNumber(entry.dongia, 0, 100000000)) { fail('DonGia', 'giá trị "' + (entry.dongia || '') + '" cần là số nguyên từ 0 đến 100.000.000.'); continue; }
+
+    const qty = +entry.soluong, price = +entry.dongia;
+    base.qty = qty; base.price = price;
     const branch = (entry.machinhanh || customerMap.get(customer)?.branch || 'BAC').toUpperCase();
     const status = (entry.trangthai || 'completed').toLowerCase();
-    if (!allowedBranch(branch) || !Object.hasOwn(orderStatuses,status)) {
-      addError('Mã chi nhánh hoặc trạng thái đơn không hợp lệ.');
-      continue;
+    if (!allowedBranch(branch)) { fail('MaChiNhanh', 'giá trị "' + (entry.machinhanh || '') + '" không hợp lệ. Dùng BAC hoặc NAM.'); continue; }
+    if (!Object.hasOwn(orderStatuses, status)) { fail('TrangThai', 'giá trị "' + (entry.trangthai || '') + '" không hợp lệ. Dùng pending, confirmed, completed hoặc canceled.'); continue; }
+
+    if (hasAmountColumn && (entry.thanhtien || '').trim()) {
+      const given = entry.thanhtien.trim();
+      const expected = qty * price;
+      if (!/^\d+$/.test(given) || +given !== expected) {
+        fail('ThanhTien', 'giá trị ' + (given || '(trống)') + ' không khớp số lượng × đơn giá = ' + expected +
+          (/^\d+$/.test(given) ? ' (chênh lệch ' + (+given - expected) + ')' : '') + '. Hãy kiểm tra lại tệp nguồn.');
+        continue;
+      }
     }
-    if (![order, customer, sku, line].every(isCode)) {
-      addError('Mã đơn, mã khách hàng, mã sản phẩm hoặc mã dòng không đúng định dạng.');
-      continue;
-    }
-    if (!validDate(date) || !validNumber(entry.soluong, 1, 100000) || !validNumber(entry.dongia, 0, 100000000)) {
-      addError('Ngày cần theo YYYY-MM-DD, số lượng từ 1 đến 100.000, đơn giá nguyên từ 0 đến 100.000.000 VND.');
-      continue;
-    }
+
     if (seedOrderIds.has(order) || currentOrders.has(order)) {
-      addError('Mã đơn ' + order + ' đã tồn tại. Hãy dùng mã đơn mới.');
+      fail('MaDonHang', 'mã đơn ' + order + ' đã tồn tại trong hệ thống. Tệp này có thể đã được nhập trước đó.', 'duplicate');
       continue;
     }
-    const key = order + '|' + line;
-    if (linesSeen.has(key)) {
-      addError('Trùng mã dòng trong đơn ' + order + '. Nếu một SKU xuất hiện nhiều lần, hãy điền MaDong riêng.');
+    const key = order + '|' + lineCode;
+    if (linesSeenAt.has(key)) {
+      fail('MaDong', 'dòng ' + lineCode + ' của đơn ' + order + ' bị trùng với dòng ' + linesSeenAt.get(key) + ' trong tệp. Nếu một SKU xuất hiện nhiều lần trong đơn, hãy điền MaDong riêng cho từng dòng.', 'duplicate');
       continue;
     }
     const orderInfo = orderMap.get(order);
-    if (orderInfo && (orderInfo.date !== date || orderInfo.customer !== customer || orderInfo.branch !== branch || orderInfo.status !== status)) {
-      addError('Các dòng trong một đơn phải có cùng ngày, khách hàng, chi nhánh và trạng thái.');
-      continue;
+    if (orderInfo) {
+      const mismatch = orderInfo.date !== date ? 'NgayBan' : orderInfo.customer !== customer ? 'MaKhachHang' :
+        orderInfo.branch !== branch ? 'MaChiNhanh' : orderInfo.status !== status ? 'TrangThai' : '';
+      if (mismatch) { fail(mismatch, 'khác với dòng đầu tiên của đơn ' + order + ' (dòng ' + orderInfo.line + '). Các dòng trong một đơn phải cùng ngày, khách hàng, chi nhánh và trạng thái.'); continue; }
     }
 
     const cName = entry.tenkhachhang || '';
@@ -221,24 +246,26 @@ async function validateCsv(db, csv, account) {
     const newOwner = !fixedCustomer && cOwner ? await findAccount(db,cOwner) : null;
     if ((fixedCustomer && !canSeeCustomer(account,fixedCustomer)) ||
         (!fixedCustomer && account.role === 'sales' && cOwner !== account.username)) {
-      addError('Mã khách hàng nằm ngoài phạm vi nhập của tài khoản.');
+      fail('MaKhachHang', 'khách hàng ' + customer + ' nằm ngoài phạm vi phụ trách của tài khoản đang nhập.');
       continue;
     }
-    if ((!fixedCustomer && (!isName(cName) || !newOwner?.enabled || newOwner.role !== 'sales')) ||
-        (fixedCustomer && ((cName && cName !== fixedCustomer.name) || (cOwner && cOwner !== fixedCustomer.owner)))) {
-      addError('Khách hàng ' + customer + ' cần tên và mã nhân viên phụ trách hợp lệ, nhất quán với danh mục.');
+    if (!fixedCustomer && (!isName(cName) || !newOwner?.enabled || newOwner.role !== 'sales')) {
+      fail('TenKhachHang/NhanVienPhuTrach', 'khách hàng mới ' + customer + ' cần TenKhachHang hợp lệ và NhanVienPhuTrach là tên đăng nhập một nhân viên kinh doanh đang hoạt động.');
       continue;
     }
+    if (fixedCustomer && cName && cName !== fixedCustomer.name) { fail('TenKhachHang', 'tên "' + cName + '" khác với tên đã lưu "' + fixedCustomer.name + '" cho khách hàng ' + customer + '.'); continue; }
+    if (fixedCustomer && cOwner && cOwner !== fixedCustomer.owner) { fail('NhanVienPhuTrach', 'người phụ trách "' + cOwner + '" khác với người đang phụ trách "' + (fixedCustomer.owner || '—') + '" cho khách hàng ' + customer + '.'); continue; }
 
     const pName = entry.tensanpham || '';
     const pCategory = entry.nhomsanpham || '';
     const fixedProduct = productMap.get(sku);
     const group = groupNames.get(pCategory);
-    if ((!fixedProduct && (!isName(pName) || !group?.enabled || account.role === 'sales')) ||
-        (fixedProduct && ((pName && pName !== fixedProduct.name) || (pCategory && pCategory !== fixedProduct.category)))) {
-      addError('SKU ' + sku + ' cần có trong danh mục hoặc khai báo tên và nhóm đang hoạt động theo quyền nhập.');
+    if (!fixedProduct && (!isName(pName) || !group?.enabled || account.role === 'sales')) {
+      fail('TenSanPham/NhomSanPham', 'SKU ' + sku + ' chưa có trong danh mục và cần TenSanPham hợp lệ cùng NhomSanPham đang hoạt động (quyền nhập của nhân viên không được khai báo sản phẩm mới).');
       continue;
     }
+    if (fixedProduct && pName && pName !== fixedProduct.name) { fail('TenSanPham', 'tên "' + pName + '" khác với tên đã lưu "' + fixedProduct.name + '" cho SKU ' + sku + '.'); continue; }
+    if (fixedProduct && pCategory && pCategory !== fixedProduct.category) { fail('NhomSanPham', 'nhóm "' + pCategory + '" khác với nhóm đã lưu "' + fixedProduct.category + '" cho SKU ' + sku + '.'); continue; }
 
     const c = fixedCustomer ?? {code:customer,name:cName,owner:cOwner,sector:'Khác',contact:'',phone:'',email:'',address:'',branch,revision:crypto.randomUUID()};
     const p = fixedProduct ?? {code:sku,name:pName,category:pCategory,group_code:group.code,unit:'Cái',specs:'',price:null,enabled:1,revision:crypto.randomUUID()};
@@ -246,23 +273,24 @@ async function validateCsv(db, csv, account) {
     productMap.set(sku,p);
     usedCustomers.set(customer,c);
     usedProducts.set(sku,p);
-    orderMap.set(order,{order,date,customer,branch,status});
-    linesSeen.add(key);
-    clean.push({ order, date, customer, sku, line, qty: +entry.soluong, price: +entry.dongia, customerName: c.name, productName: p.name });
+    orderMap.set(order,{order,date,customer,branch,status,line:record.line});
+    linesSeenAt.set(key, record.line);
+    clean.push({ order, date, customer, sku, line: lineCode, qty, price, customerName: c.name, productName: p.name });
+    rows.push({ ...base, status: 'valid', message: '' });
   }
 
-  return { clean, errors, orderMap, usedCustomers, usedProducts, seenCustomerCodes, seenProductCodes, total: records.length };
+  return { clean, rows, orderMap, usedCustomers, usedProducts, seenCustomerCodes, seenProductCodes, total: records.length, needsFix, duplicates };
 }
 
 function csvSummary(result) {
   return {
     total: result.total,
     valid: result.clean.length,
-    invalid: result.errors.length,
+    needsFix: result.needsFix,
+    duplicates: result.duplicates,
     orderCount: result.orderMap.size,
     revenue: result.clean.reduce((sum, row) => sum + row.qty * row.price, 0),
-    errors: result.errors.slice(0, 15),
-    preview: result.clean.slice(0, 8)
+    rows: result.rows
   };
 }
 
@@ -410,7 +438,8 @@ async function api(request, db, url, visitor) {
     const result=await validateCsv(db,csv,account);
     const summary=csvSummary(result);
     if (route==='/api/import/validate') return json(summary);
-    if (summary.invalid) throw new HttpError(422,'Tệp có dữ liệu lỗi. Hãy sửa lỗi và kiểm tra lại.',summary.errors);
+    if (summary.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',
+      result.rows.filter(row=>row.status!=='valid').slice(0,15).map(row=>'Dòng '+row.line+': '+row.message));
     await persistImport(db,filename,result,account);
     return json({...summary,workspace:await readBusinessWorkspace(db,account)},201);
   }

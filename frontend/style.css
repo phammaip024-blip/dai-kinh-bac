@@ -279,6 +279,7 @@ tbody tr:hover { background: var(--field); }
 .feedback.error { background: #fff1ee; color: #984339; }
 .feedback ul { margin: 5px 0 0; padding-left: 20px; }
 .pills { display: flex; flex-wrap: wrap; gap: 6px; padding: 3px 14px 9px; }
+.import-row-message { color: var(--muted); font-size: .76rem; margin-top: 3px; font-weight: 500; white-space: normal; }
 #toast { position: fixed; z-index: 11; bottom: 18px; right: 18px; max-width: calc(100% - 36px); padding: 10px 14px; border-radius: 9px; color: #fff; background: var(--deep); box-shadow: 0 8px 20px #5b00174d; font-size: .87rem; }
 #toast:empty { display: none; }
 dialog { width: min(680px, calc(100% - 24px)); padding: 0; border: 1px solid var(--line); border-radius: 13px; color: var(--ink); box-shadow: 0 12px 52px #5b001750; }

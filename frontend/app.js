@@ -1075,11 +1075,15 @@ function renderOrders() {
   ])+ordersTable(result);
 }
 
+const importStatusLabel = status => status === 'valid' ? 'Hợp lệ' : status === 'duplicate' ? 'Trùng' : 'Cần sửa';
+const importStatusTone = status => status === 'valid' ? '' : status === 'duplicate' ? 'muted' : 'warn';
 function renderImport() {
   const upload = state.upload;
   const summary = upload.summary;
-  const errors = upload.error?.details ?? summary?.errors ?? [];
   const history = state.data.batches;
+  const f = screen('import');
+  const rows = summary?.rows ?? [];
+  const visibleRows = f.onlyIssues ? rows.filter(row => row.status !== 'valid') : rows;
   return `<div class="import-grid">
     <section class="panel import-main">
       <h2>Tệp bán hàng</h2><p>Mỗi dòng là một sản phẩm trong đơn hàng. Có thể xuất CSV UTF-8 trực tiếp từ Excel.</p>
@@ -1088,14 +1092,17 @@ function renderImport() {
         <input class="visually-hidden" type="file" id="sales-file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ${upload.busy ? 'disabled' : ''}></label>
       <div class="import-actions">
         <button type="button" class="btn" data-action="validate-file" ${!upload.file || upload.busy ? 'disabled' : ''}>${icon('check')} ${upload.busy === 'validate' ? 'Đang kiểm tra…' : 'Kiểm tra tệp'}</button>
-        <button type="button" class="btn primary" data-action="commit-file" ${!summary || summary.invalid || upload.busy || !upload.file || upload.error ? 'disabled' : ''}>${icon('upload')} ${upload.busy === 'commit' ? 'Đang lưu…' : 'Xác nhận nhập'}</button>
+        <button type="button" class="btn primary" data-action="commit-file" ${!summary || summary.needsFix || upload.busy || !upload.file || upload.error ? 'disabled' : ''}>${icon('upload')} ${upload.busy === 'commit' ? 'Đang lưu…' : 'Xác nhận nhập'}</button>
         ${upload.file ? '<button type="button" class="btn quiet" data-action="clear-file" ' + (upload.busy ? 'disabled' : '') + '>Bỏ chọn</button>' : ''}
       </div>
       ${upload.message ? `<p class="feedback" role="status">${html(upload.message)}</p>` : ''}
-      ${upload.error || summary?.invalid ? `<div class="feedback error" role="alert">
-        <strong>${html(upload.error?.message ?? 'Tệp có ' + summary.invalid + ' dòng lỗi. Hãy sửa tệp trước khi nhập.')}</strong>
-        ${errors.length ? '<ul>' + errors.map(message => '<li>' + html(message) + '</li>').join('') + '</ul>' : ''}
-      </div>` : (summary ? '<p class="feedback" role="status">Tệp đã qua kiểm tra. Bạn có thể xác nhận nhập.</p>' : '')}
+      ${upload.error ? `<div class="feedback error" role="alert"><strong>${html(upload.error.message)}</strong>
+        ${upload.error.details?.length ? '<ul>' + upload.error.details.map(message => '<li>' + html(message) + '</li>').join('') + '</ul>' : ''}
+        </div>` :
+        summary ? (summary.needsFix ? `<div class="feedback error" role="alert">
+          <strong>${nf.format(summary.total)} dòng dữ liệu · ${nf.format(summary.valid)} hợp lệ · ${nf.format(summary.needsFix)} dòng cần sửa${summary.duplicates ? ' (trong đó ' + nf.format(summary.duplicates) + ' dòng trùng)' : ''}.</strong>
+          <p>Xem chi tiết từng dòng trong bảng xem trước bên dưới. Hãy sửa tệp nguồn rồi chọn lại tệp để kiểm tra lại.</p>
+        </div>` : `<p class="feedback" role="status">${nf.format(summary.total)} dòng dữ liệu, tất cả đã hợp lệ. Bạn có thể xác nhận nhập.</p>`) : ''}
     </section>
     <aside class="panel import-notes">
       <h2>Định dạng chuẩn</h2>
@@ -1106,14 +1113,22 @@ function renderImport() {
         <li>Sản phẩm mới cần <code>TenSanPham</code> và <code>NhomSanPham</code>. Nhóm hợp lệ gồm ${html(state.data.groups.filter(group=>group.enabled).map(group=>group.name).join(', '))}.</li>
         <li><code>MaChiNhanh</code> có thể là <code>BAC</code> hoặc <code>NAM</code>. <code>TrangThai</code> nhận <code>pending</code>, <code>confirmed</code>, <code>completed</code> hoặc <code>canceled</code>. Khi để trống, đơn mặc định hoàn thành.</li>
         <li>Dùng <code>MaDong</code> để phân biệt các dòng có cùng mã sản phẩm trong một đơn.</li>
+        <li>Có thể thêm cột <code>ThanhTien</code> để đối chiếu với số lượng × đơn giá; hệ thống báo chênh lệch nếu không khớp.</li>
       </ul>
       <a class="btn" href="/templates/ban-hang-mau.csv" download>${icon('download')} Tải tệp CSV mẫu</a> <a class="btn" href="/templates/ban-hang-mau.xlsx" download>${icon('download')} Tải mẫu Excel</a>
     </aside>
   </div>
-  ${summary ? `<section class="panel table-panel"><div class="panel-head"><div><h2>Xem trước dữ liệu</h2><p>Hiển thị tối đa 8 dòng hợp lệ đầu tiên</p></div></div>
-    <div class="pills"><span class="badge">${summary.valid}/${summary.total} dòng hợp lệ</span><span class="badge">${summary.orderCount} đơn hàng</span><span class="badge">${showMoney(summary.revenue)}</span></div>
-    ${summary.preview.length ? `<div class="table-scroll"><table><thead><tr><th>Mã đơn</th><th>Ngày</th><th>Khách hàng</th><th>Sản phẩm</th><th class="num">SL</th><th class="num">Doanh số</th></tr></thead>
-      <tbody>${summary.preview.map(row => `<tr><td>${html(row.order)}</td><td>${dateLabel(row.date)}</td><td>${html(row.customerName)}</td><td>${html(row.productName)}</td><td class="num">${nf.format(row.qty)}</td><td class="num">${showMoney(valueOf(row))}</td></tr>`).join('')}</tbody></table></div>` : ''}
+  ${summary ? `<section class="panel table-panel"><div class="panel-head"><div><h2>Xem trước dữ liệu</h2><p>${nf.format(summary.total)} dòng trong tệp</p></div></div>
+    <div class="pills"><span class="badge">${nf.format(summary.valid)}/${nf.format(summary.total)} dòng hợp lệ</span><span class="badge">${nf.format(summary.orderCount)} đơn hàng</span><span class="badge">${showMoney(summary.revenue)}</span></div>
+    <div class="table-tools">${inlineFilter('import', 'onlyIssues', 'Hiển thị', [['', 'Tất cả dòng'], ['1', 'Chỉ xem dòng lỗi']], f.onlyIssues)}</div>
+    ${visibleRows.length ? gridTable(
+      ['Số dòng', 'Mã đơn', 'Mã dòng', 'Ngày bán', 'Mã khách hàng', 'SKU', 'Số lượng', 'Đơn giá', 'Kết quả kiểm tra'],
+      visibleRows.map(row => [
+        numberCell(row.line), cell(row.order), cell(row.lineCode), cell(dateLabel(row.date)),
+        cell(row.customer), cell(row.sku), cell(row.qty), cell(row.price),
+        td(statusBadge(importStatusLabel(row.status), importStatusTone(row.status)) + (row.message ? `<div class="import-row-message">${html(row.message)}</div>` : ''))
+      ])
+    ) : emptyTable('Không có dòng nào khớp bộ lọc.')}
     </section>` : ''}
   <section class="panel table-panel"><div class="panel-head"><div><h2>Lịch sử nhập dữ liệu</h2><p>40 lần nhập gần nhất</p></div></div>
     ${history.length ? `<div class="table-scroll"><table><thead><tr><th>Tệp</th><th>Thời gian lưu</th><th>Người nhập</th><th class="num">Số dòng</th><th class="num">Số đơn</th></tr></thead>
@@ -1151,7 +1166,7 @@ function pickFile(file) {
 
 async function processFile(kind) {
   const upload = state.upload;
-  if (!upload.file || upload.busy || (kind === 'commit' && (!upload.summary || upload.summary.invalid))) return;
+  if (!upload.file || upload.busy || (kind === 'commit' && (!upload.summary || upload.summary.needsFix))) return;
   upload.error = null;
   upload.busy = kind;
   renderMain();
