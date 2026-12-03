@@ -156,6 +156,36 @@ manager=await post('requests/save',{...demandRequest,create:false,code:savedRequ
 savedRequest=manager.requests.find(item=>item.code===savedRequest.code);
 assert.equal(savedRequest.status,'dang_xu_ly');
 await post('requests/save',{...demandRequest,create:false,code:savedRequest.code,revision:savedRequest.revision,status:'hoan_tat'},422);
+
+const directOrder={create:true,customer:'QA-CUSTOMER',status:'pending',saleDate:'2026-11-29',salesRep:'nv.qa',
+  deliveryAddress:'123 Đường ABC, Quận 1',paymentTerms:'Thanh toán 30 ngày.',note:'Đơn hàng tạo trực tiếp.',
+  lines:[{sku:'QA-SKU',qty:2,price:8600000,discount:5,tax:10}]};
+manager=await post('sales-orders/save',directOrder);
+let savedOrder=manager.salesOrders.find(item=>item.customer==='QA-CUSTOMER'&&item.note===directOrder.note);
+const directOrderCode=savedOrder.code;
+assert.equal(savedOrder.total,17974000);
+assert.equal(savedOrder.salesRep,'nv.qa');
+await post('sales-orders/save',{...directOrder,create:true,salesRep:'ketoan'},422);
+manager=await post('sales-orders/save',{...directOrder,create:false,code:savedOrder.code,revision:savedOrder.revision,note:'Đơn hàng đã sửa.'});
+savedOrder=manager.salesOrders.find(item=>item.code===savedOrder.code);
+assert.equal(savedOrder.note,'Đơn hàng đã sửa.');
+manager=await post('sales-orders/status',{code:savedOrder.code,revision:savedOrder.revision,status:'confirmed'});
+savedOrder=manager.salesOrders.find(item=>item.code===savedOrder.code);
+assert.equal(savedOrder.status,'confirmed');
+await post('sales-orders/save',{...directOrder,create:false,code:savedOrder.code,revision:savedOrder.revision,note:'Không được sửa nữa.'},422);
+await post('sales-orders/status',{code:savedOrder.code,revision:savedOrder.revision,status:'completed'},422);
+await post('sales-orders/status',{code:savedOrder.code,revision:savedOrder.revision,status:'canceled'},422);
+manager=await post('sales-orders/status',{code:savedOrder.code,revision:savedOrder.revision,status:'processing'});
+savedOrder=manager.salesOrders.find(item=>item.code===savedOrder.code);
+manager=await post('sales-orders/cancel',{code:savedOrder.code,revision:savedOrder.revision,reason:'Khách hàng đổi ý.'});
+savedOrder=manager.salesOrders.find(item=>item.code===savedOrder.code);
+assert.equal(savedOrder.status,'canceled');
+await post('sales-orders/cancel',{code:savedOrder.code,revision:savedOrder.revision},422);
+
+await role('lan');
+await post('sales-orders/save',{...directOrder,create:true,salesRep:'lan'},404);
+await role('manager');
+
 await post('payments/save',{order:'DKB-202611-009',date:'2026-11-30',amount:1000,method:'transfer'},403);
 
 const accountant=await role('ketoan');
@@ -208,13 +238,14 @@ const scoped=await post('login',{username:'nv.qa',password:credential});
 assert.deepEqual(scoped.customers.map(item=>item.code),['QA-CUSTOMER']);
 assert.equal(scoped.quotes.length,3);
 assert.equal(scoped.requests.length,1);
+assert.deepEqual(scoped.salesOrders.map(item=>item.code).sort(),[directOrderCode,generatedOrder].sort());
 assert.equal(scoped.requests[0].status,'dang_xu_ly');
 assert.equal(scoped.payments.length,0);
 assert.equal(scoped.profile.canImport,true);
 const customCsv='MaDonHang,NgayBan,MaKhachHang,MaSanPham,SoLuong,DonGia,MaChiNhanh,TrangThai\nQA-TXN-1,2026-11-29,QA-CUSTOMER,QA-SKU,3,8600000,NAM,completed';
 assert.equal((await file('validate',customCsv.replace('QA-CUSTOMER','KH-002'))).needsFix,1);
 imported=await file('commit',customCsv,'qa.csv',201);
-assert.deepEqual(imported.workspace.rows.map(row=>row.order).sort(),[generatedOrder,'QA-TXN-1'].sort());
+assert.deepEqual(imported.workspace.rows.map(row=>row.order).sort(),[directOrderCode,generatedOrder,'QA-TXN-1'].sort());
 await post('customers/assign',{code:'QA-CUSTOMER',owner:'minh',revision:customer.revision},403);
 await post('rfm/run',{start:'2026-01-01',end:'2026-11-30',asOf:'2026-11-30',branch:'NAM'},403);
 

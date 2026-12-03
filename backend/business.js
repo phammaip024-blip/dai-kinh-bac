@@ -68,6 +68,7 @@ const baseView = account => {
     canProducts:['manager','sales','admin'].includes(account.role),
     canQuotes:['manager','sales'].includes(account.role),
     canRequests:['manager','sales'].includes(account.role),
+    canOrders:['manager','sales'].includes(account.role),
     canFinance:['manager','accounting'].includes(account.role)
   };
 };
@@ -228,6 +229,7 @@ async function readBusinessWorkspace(db,account) {
         dbRows(db,'SELECT filename,created_at AS date,lines,orders,operator FROM batches ORDER BY created_at DESC LIMIT 40')) : [],
     quotes:[...quoteMap.values()].filter(item => allowedIds.has(item.customer)),
     requests:requestItems.filter(item => allowedIds.has(item.customer)),
+    salesOrders:profile.canOrders ? await orderList(db,account,directory) : [],
     payments:profile.canFinance ? await paymentList(db,rows) : [],
     accounts:account.role === 'admin' ? [...users.values()].map(({username,name,role,enabled,import_allowed,analyze_allowed,password_hash}) => ({
       username,name,role,enabled,import_allowed,analyze_allowed,passwordSet:!!password_hash,passwordRequest:requestsByUser.get(username) ?? null
@@ -555,6 +557,14 @@ async function updateQuote(db,account,directory,data) {
     payment_terms:asText(data.paymentTerms,250),delivery_terms:asText(data.deliveryTerms,250)
   },current?.revision,account.username,current ? 'Cập nhật báo giá' : 'Lập báo giá',data.status);
 }
+function ensureLegacyCustomer(db,customer) {
+  return db.prepare("INSERT INTO customers(code,name,owner) VALUES (?,?,CASE WHEN ?='minh' THEN 'minh' ELSE 'lan' END) ON CONFLICT(code) DO NOTHING")
+    .bind(customer.code,customer.name,customer.owner);
+}
+function ensureLegacyProduct(db,sku,product) {
+  return db.prepare('INSERT INTO products(code,name,category) VALUES (?,?,?) ON CONFLICT(code) DO NOTHING')
+    .bind(sku,product?.name ?? sku,product?.category ?? 'Khác');
+}
 async function convertQuote(db,account,directory,data) {
   requireRole(account,'manager','sales');
   const code = asCode(data.code);
@@ -565,37 +575,177 @@ async function convertQuote(db,account,directory,data) {
   if (quote.status !== 'accepted') throw new HttpError(422,'Chỉ có thể chuyển thành đơn hàng khi báo giá đã được khách hàng chấp nhận.');
   if (quoteExpired(quote)) throw new HttpError(422,'Báo giá đã hết hiệu lực, không thể chuyển thành đơn hàng.');
   const customer = directory.customerMap.get(quote.customer);
+  if (data.expectedDelivery && !validDate(data.expectedDelivery)) throw new HttpError(422,'Ngày giao dự kiến không hợp lệ.');
+  const deliveryAddress = asText(data.deliveryAddress ?? customer.address,250);
   const orderCode = 'DH-' + code.slice(3);
-  const newRevision = crypto.randomUUID();
+  const orderRevision = crypto.randomUUID();
+  const newQuoteRevision = crypto.randomUUID();
   const [lockResult] = await db.batch([db.prepare(
     "UPDATE quotes SET status='converted',order_code=?,revision=? WHERE code=? AND revision=? AND status='accepted'"
-  ).bind(orderCode,newRevision,code,quote.revision)]);
+  ).bind(orderCode,newQuoteRevision,code,quote.revision)]);
   if (!revisionChanges(lockResult)) throw new HttpError(409,'Báo giá đã được chuyển đổi hoặc đã thay đổi. Hãy tải lại dữ liệu.');
   const batchId = crypto.randomUUID();
   const statements = [
-    db.prepare("INSERT INTO customers(code,name,owner) VALUES (?,?,CASE WHEN ?='minh' THEN 'minh' ELSE 'lan' END) ON CONFLICT(code) DO NOTHING")
-      .bind(customer.code,customer.name,customer.owner),
+    ensureLegacyCustomer(db,customer),
     db.prepare('INSERT INTO batches(id,filename,created_at,lines,orders,operator) VALUES (?,?,?,?,?,?)')
       .bind(batchId,'Chuyển đổi báo giá ' + code,nowIso(),quote.lines.length,1,account.username),
-    db.prepare('INSERT INTO orders(code,sale_date,customer,batch,branch,status,quote_code) VALUES (?,?,?,?,?,?,?)')
-      .bind(orderCode,nowIso().slice(0,10),customer.code,batchId,customer.branch,'pending',code),
+    db.prepare(`INSERT INTO orders(code,sale_date,customer,batch,branch,status,sales_rep,delivery_address,expected_delivery,payment_terms,note,quote_code,revision)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(orderCode,nowIso().slice(0,10),customer.code,batchId,customer.branch,'pending',quote.creator,deliveryAddress,
+        data.expectedDelivery||null,quote.payment_terms,quote.note,code,orderRevision),
     auditRow(db,account.username,'Chuyển báo giá thành đơn hàng',orderCode,code)
   ];
   for (const line of quote.lines) {
     const product = directory.productMap.get(line.sku);
-    statements.push(db.prepare('INSERT INTO products(code,name,category) VALUES (?,?,?) ON CONFLICT(code) DO NOTHING')
-      .bind(line.sku,product?.name ?? line.name,product?.category ?? 'Khác'));
-    statements.push(db.prepare('INSERT INTO sales_lines(order_code,line_code,sku,quantity,unit_price) VALUES (?,?,?,?,?)')
-      .bind(orderCode,line.sku,line.sku,line.qty,Math.round(line.total/line.qty)));
+    statements.push(ensureLegacyProduct(db,line.sku,product));
+    statements.push(db.prepare('INSERT INTO sales_lines(order_code,line_code,sku,quantity,unit_price,list_price,discount,tax) VALUES (?,?,?,?,?,?,?,?)')
+      .bind(orderCode,line.sku,line.sku,line.qty,Math.round(line.total/line.qty),line.price,line.discount,line.tax??0));
   }
   try {
     await db.batch(statements);
   } catch (error) {
     await db.batch([db.prepare("UPDATE quotes SET status='accepted',order_code=NULL,revision=? WHERE code=? AND revision=?")
-      .bind(crypto.randomUUID(),code,newRevision)]);
+      .bind(crypto.randomUUID(),code,newQuoteRevision)]);
     throw error;
   }
   return orderCode;
+}
+
+const orderTransitions = {
+  draft:['draft','pending','canceled'], pending:['pending','confirmed','canceled'],
+  confirmed:['confirmed','processing','canceled'], processing:['processing','partially_delivered','completed','canceled'],
+  partially_delivered:['partially_delivered','completed','canceled'], completed:[], canceled:[]
+};
+function orderEditable(order) { return ['draft','pending'].includes(order.status); }
+async function lookupOrder(db,code) {
+  return db.prepare('SELECT * FROM orders WHERE code=?').bind(code).first();
+}
+async function orderList(db,account,directory) {
+  const headers = await dbRows(db,'SELECT * FROM orders ORDER BY sale_date DESC,code DESC LIMIT 300');
+  const visible = headers.filter(header => canSeeCustomer(account,directory.customerMap.get(header.customer)));
+  if (!visible.length) return [];
+  const codes = visible.map(header => header.code);
+  const lineRows = await dbRows(db,'SELECT * FROM sales_lines WHERE order_code IN (' + codes.map(() => '?').join(',') + ')',...codes);
+  const linesByOrder = new Map();
+  for (const line of lineRows) {
+    const list = linesByOrder.get(line.order_code) ?? [];
+    const price = line.list_price ?? line.unit_price;
+    const qty = line.quantity;
+    list.push({sku:line.sku,name:directory.productMap.get(line.sku)?.name ?? line.sku,qty,price,
+      discount:line.discount,tax:line.tax,total:line.unit_price*qty});
+    linesByOrder.set(line.order_code,list);
+  }
+  return visible.map(header => {
+    const lines = linesByOrder.get(header.code) ?? [];
+    return {
+      code:header.code,date:header.sale_date,customer:header.customer,branch:header.branch,status:header.status,
+      salesRep:header.sales_rep,quoteCode:header.quote_code,deliveryAddress:header.delivery_address,
+      expectedDelivery:header.expected_delivery,paymentTerms:header.payment_terms,note:header.note,revision:header.revision,
+      lines,total:lines.reduce((sum,line) => sum+line.total,0)
+    };
+  });
+}
+async function updateOrder(db,account,directory,data) {
+  requireRole(account,'manager','sales');
+  const code = data.create ? 'DH-' + crypto.randomUUID().slice(0,12).toUpperCase() : asCode(data.code);
+  const current = data.create ? null : await lookupOrder(db,code);
+  if (!current && !data.create) throw new HttpError(404,'Không tìm thấy đơn hàng.');
+  if (current) permittedCustomer(account,directory.customerMap,current.customer);
+  if (current && !orderEditable(current)) throw new HttpError(422,'Chỉ có thể sửa đơn hàng khi còn ở trạng thái Nháp hoặc Chờ xác nhận.');
+  verifiedRevision(current,data);
+  const customer = asCode(data.customer);
+  const customerRecord = directory.customerMap.get(customer);
+  if (!customerRecord) throw new HttpError(422,'Không tìm thấy khách hàng.');
+  permittedCustomer(account,directory.customerMap,customer);
+  const status = data.status;
+  if (!(current ? orderTransitions[current.status] : ['draft','pending']).includes(status)) {
+    throw new HttpError(422,'Không thể lưu đơn hàng ở trạng thái này.');
+  }
+  if (!validDate(data.saleDate)) throw new HttpError(422,'Ngày đặt không hợp lệ.');
+  if (data.expectedDelivery && (!validDate(data.expectedDelivery) || data.expectedDelivery < data.saleDate)) {
+    throw new HttpError(422,'Ngày giao dự kiến không hợp lệ.');
+  }
+  if (!Array.isArray(data.lines) || data.lines.length < 1 || data.lines.length > 40) {
+    throw new HttpError(422,'Đơn hàng cần ít nhất một dòng sản phẩm.');
+  }
+  const used = new Set();
+  const lines = data.lines.map(line => {
+    const sku = asCode(line.sku);
+    const product = directory.productMap.get(sku);
+    if (!product || used.has(sku) || !product.enabled || !product.groupEnabled) {
+      throw new HttpError(422,'Sản phẩm trong đơn hàng cần tồn tại, đang hoạt động và không trùng dòng.');
+    }
+    used.add(sku);
+    const qty = asInteger(line.qty,1,100000);
+    const price = asInteger(line.price,0,100000000);
+    const discount = asInteger(line.discount ?? 0,0,100);
+    const tax = asInteger(line.tax ?? 0,0,100);
+    const total = Math.round(Math.round(qty*price*(100-discount)/100)*(100+tax)/100);
+    return {sku,qty,price,discount,tax,total};
+  });
+  let salesRep = account.username;
+  if (account.role !== 'sales') {
+    salesRep = asText(data.salesRep,32);
+    const eligible = await findAccount(db,salesRep);
+    if (eligible?.role !== 'sales' || !eligible.enabled) throw new HttpError(422,'Nhân viên kinh doanh phụ trách cần có tài khoản đang hoạt động.');
+  }
+  const deliveryAddress = asText(data.deliveryAddress,250);
+  const paymentTerms = asText(data.paymentTerms,250);
+  const note = asText(data.note,500);
+  const revision = crypto.randomUUID();
+  const statements = [];
+  if (!current) {
+    const batchId = crypto.randomUUID();
+    statements.push(ensureLegacyCustomer(db,customerRecord));
+    statements.push(db.prepare('INSERT INTO batches(id,filename,created_at,lines,orders,operator) VALUES (?,?,?,?,?,?)')
+      .bind(batchId,'Tạo đơn hàng trực tiếp ' + code,nowIso(),lines.length,1,account.username));
+    statements.push(db.prepare(`INSERT INTO orders(code,sale_date,customer,batch,branch,status,sales_rep,delivery_address,expected_delivery,payment_terms,note,quote_code,revision)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(code,data.saleDate,customer,batchId,customerRecord.branch,status,salesRep,deliveryAddress,data.expectedDelivery||null,paymentTerms,note,null,revision));
+  } else {
+    statements.push(db.prepare(`UPDATE orders SET sale_date=?,status=?,sales_rep=?,delivery_address=?,expected_delivery=?,payment_terms=?,note=?,revision=?
+      WHERE code=? AND revision=?`)
+      .bind(data.saleDate,status,salesRep,deliveryAddress,data.expectedDelivery||null,paymentTerms,note,revision,code,current.revision));
+    statements.push(db.prepare('DELETE FROM sales_lines WHERE order_code=?').bind(code));
+  }
+  for (const line of lines) {
+    const product = directory.productMap.get(line.sku);
+    statements.push(ensureLegacyProduct(db,line.sku,product));
+    statements.push(db.prepare('INSERT INTO sales_lines(order_code,line_code,sku,quantity,unit_price,list_price,discount,tax) VALUES (?,?,?,?,?,?,?,?)')
+      .bind(code,line.sku,line.sku,line.qty,Math.round(line.total/line.qty),line.price,line.discount,line.tax));
+  }
+  statements.push(auditRow(db,account.username,current?'Cập nhật đơn hàng':'Tạo đơn hàng trực tiếp',code,status));
+  const results = await db.batch(statements);
+  if (current && !revisionChanges(results[0])) throw new HttpError(409,'Đơn hàng đã thay đổi. Hãy tải lại dữ liệu.');
+  return code;
+}
+async function advanceOrderStatus(db,account,directory,data) {
+  requireRole(account,'manager','sales');
+  const code = asCode(data.code);
+  const current = await lookupOrder(db,code);
+  if (!current) throw new HttpError(404,'Không tìm thấy đơn hàng.');
+  permittedCustomer(account,directory.customerMap,current.customer);
+  verifiedRevision(current,data);
+  if (data.status==='canceled' || !(orderTransitions[current.status]??[]).includes(data.status)) {
+    throw new HttpError(422,'Không thể chuyển đơn hàng sang trạng thái này.');
+  }
+  const revision = crypto.randomUUID();
+  const result = await db.prepare('UPDATE orders SET status=?,revision=? WHERE code=? AND revision=?').bind(data.status,revision,code,current.revision).run();
+  if (!revisionChanges(result)) throw new HttpError(409,'Đơn hàng đã thay đổi. Hãy tải lại dữ liệu.');
+  await db.batch([auditRow(db,account.username,'Cập nhật trạng thái đơn hàng',code,data.status)]);
+}
+async function cancelOrder(db,account,directory,data) {
+  requireRole(account,'manager','sales');
+  const code = asCode(data.code);
+  const current = await lookupOrder(db,code);
+  if (!current) throw new HttpError(404,'Không tìm thấy đơn hàng.');
+  permittedCustomer(account,directory.customerMap,current.customer);
+  verifiedRevision(current,data);
+  if (!(orderTransitions[current.status]??[]).includes('canceled')) throw new HttpError(422,'Không thể hủy đơn hàng ở trạng thái này.');
+  const revision = crypto.randomUUID();
+  const result = await db.prepare("UPDATE orders SET status='canceled',revision=? WHERE code=? AND revision=?").bind(revision,code,current.revision).run();
+  if (!revisionChanges(result)) throw new HttpError(409,'Đơn hàng đã thay đổi. Hãy tải lại dữ liệu.');
+  await db.batch([auditRow(db,account.username,'Hủy đơn hàng',code,asText(data.reason,250))]);
 }
 
 async function lookupRequest(db,code) {

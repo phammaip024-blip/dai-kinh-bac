@@ -53,6 +53,7 @@ const navigation = {
   prices: {title:'Bảng giá',heading:'Bảng giá sản phẩm',caption:'Tra cứu đơn giá hiện hành và lịch sử thay đổi.',icon:'money'},
   requests: {title:'Nhu cầu khách hàng',heading:'Quản lý nhu cầu khách hàng',caption:'Tiếp nhận yêu cầu mua hàng và theo dõi tiến trình xử lý trước khi lập báo giá.',icon:'orders'},
   quotes: {title:'Báo giá',heading:'Quản lý báo giá',caption:'Lập, cập nhật và xuất báo giá cho khách hàng.',icon:'orders'},
+  salesOrders: {title:'Đơn hàng bán',heading:'Quản lý đơn hàng bán',caption:'Tạo, chỉnh sửa, theo dõi trạng thái và hủy đơn hàng bán.',icon:'orders'},
   finance: {title:'Thanh toán và công nợ',heading:'Thanh toán và công nợ',caption:'Đối chiếu giá trị phải thu, khoản đã thanh toán và số dư theo đơn hàng.',icon:'money'},
   analytics: {title:'Phân tích doanh thu',heading:'Phân tích doanh thu',caption:'Theo dõi doanh thu, tốc độ tăng trưởng MoM/YoY và đóng góp theo chi nhánh.',icon:'grid'},
   productAnalytics: {title:'Phân tích sản phẩm',heading:'Phân tích sản phẩm',caption:'Theo dõi doanh thu và sản lượng theo nhóm, sản phẩm và mã hàng.',icon:'box'},

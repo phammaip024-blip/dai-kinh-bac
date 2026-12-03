@@ -402,7 +402,7 @@ td .row-actions { flex-wrap: nowrap; }
 .detail-grid dd { margin: 3px 0 0; font-size: .91rem; font-weight: 650; overflow-wrap: anywhere; }
 .quote-lines { margin: 12px 0 7px; display: grid; gap: 7px; }
 .quote-line {
-  display: grid; grid-template-columns: minmax(145px,2.3fr) minmax(55px,.62fr) minmax(110px,1.2fr) minmax(65px,.7fr) auto;
+  display: grid; grid-template-columns: minmax(135px,2fr) minmax(50px,.55fr) minmax(95px,1.05fr) minmax(58px,.6fr) minmax(58px,.6fr) auto;
   align-items: end; gap: 7px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field);
 }
 .quote-line .btn { margin-bottom: 1px; }

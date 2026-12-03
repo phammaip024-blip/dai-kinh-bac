@@ -1,5 +1,6 @@
 const uiRoles={admin:'Quản trị viên',manager:'Trưởng phòng kinh doanh',sales:'Nhân viên kinh doanh',accounting:'Kế toán'};
-const uiOrderStatuses={pending:'Mới',confirmed:'Đã xác nhận',completed:'Hoàn thành',canceled:'Đã hủy'};
+const uiOrderStatuses={draft:'Nháp',pending:'Chờ xác nhận',confirmed:'Đã xác nhận',processing:'Đang xử lý',
+  partially_delivered:'Giao một phần',completed:'Hoàn thành',canceled:'Đã hủy'};
 const uiQuoteStatuses={draft:'Bản nháp',pending_approval:'Chờ phê duyệt',sent:'Đã gửi',accepted:'Khách hàng chấp nhận',rejected:'Khách hàng từ chối',converted:'Đã chuyển thành đơn hàng'};
 const uiRequestStatuses={moi:'Mới',dang_xu_ly:'Đang xử lý',da_bao_gia:'Đã báo giá',hoan_tat:'Hoàn tất',huy:'Đã hủy'};
 const uiPaymentMethods={transfer:'Chuyển khoản',cash:'Tiền mặt',other:'Khác'};
@@ -8,7 +9,7 @@ const uiSections=[
   ['analysis','Phân tích kinh doanh','grid',['overview','analytics','behavior','productAnalytics','customerAnalytics','churnRisk']],
   ['customers','Quản lý khách hàng','users',['customers','assignment']],
   ['products','Sản phẩm và bảng giá','box',['products','productLines','groups','prices']],
-  ['sales','Bán hàng và dữ liệu','orders',['requests','quotes','orders','import','finance']],
+  ['sales','Bán hàng và dữ liệu','orders',['requests','quotes','salesOrders','orders','import','finance']],
   ['insights','Phân khúc và báo cáo','repeat',['rfm','reports']],
   ['admin','Quản trị hệ thống','shield',['accounts','config','audit']]
 ];
@@ -50,6 +51,7 @@ function pageAllowed(page,profile) {
   if (['products','productLines','groups','prices'].includes(page)) return profile.canProducts;
   if (page==='quotes') return profile.canQuotes;
   if (page==='requests') return profile.canRequests;
+  if (page==='salesOrders') return profile.canOrders;
   if (page==='finance') return profile.canFinance;
   if (page==='import') return profile.canImport;
   if (['accounts','config','audit'].includes(page)) return profile.role==='admin';
@@ -539,19 +541,145 @@ function updateQuoteTotal(form) {
 function quoteConvertDialog(code) {
   const item=byId(state.data.quotes,'code',code);
   if (!item) return;
+  const customer=state.customers.get(item.customer);
   openDialog('Chuyển báo giá thành đơn hàng',code,
     `<p>Hệ thống sẽ tạo một đơn hàng mới từ nội dung báo giá này cho khách hàng ${html(customerName(item.customer))}.
-    Sau khi chuyển đổi, báo giá sẽ không thể sửa hoặc chuyển đổi lại.</p>`,
-    ()=>save('/api/quotes/convert',{code,revision:item.revision},'Đã chuyển báo giá thành đơn hàng.'),'Xác nhận chuyển đổi');
+    Sau khi chuyển đổi, báo giá sẽ không thể sửa hoặc chuyển đổi lại.</p>
+    <div class="form-grid">
+      ${formField('deliveryAddress','Địa chỉ giao hàng',customer?.address??'',{wide:true})}
+      ${formField('expectedDelivery','Ngày giao dự kiến','',{type:'date'})}
+    </div>`,
+    form=>save('/api/quotes/convert',{...formObject(form),code,revision:item.revision},'Đã chuyển báo giá thành đơn hàng.'),'Xác nhận chuyển đổi');
 }
 function viewConvertedOrder(code) {
+  if (dialog.open) dialog.close();
+  if (state.data.profile.canOrders && state.data.salesOrders.some(item=>item.code===code)) {
+    replacePage('salesOrders');
+    salesOrderDetail(code);
+    return;
+  }
   const row=state.data.rows.find(item=>item.order===code);
   if (!row) { notify('Không tìm thấy đơn hàng.'); return; }
   const f=state.filters;
   f.range='custom';f.start=row.date;f.end=today();f.customer=row.customer;f.product='';f.status='';f.branch='';
   state.search=code;
-  if (dialog.open) dialog.close();
   replacePage('orders');
+}
+
+const orderTransitions={draft:['draft','pending','canceled'],pending:['pending','confirmed','canceled'],
+  confirmed:['confirmed','processing','canceled'],processing:['processing','partially_delivered','completed','canceled'],
+  partially_delivered:['partially_delivered','completed','canceled'],completed:[],canceled:[]};
+function orderEditable(item) { return ['draft','pending'].includes(item.status); }
+function orderAdvanceOptions(status) { return (orderTransitions[status]??[]).filter(s=>s!=='canceled'&&s!==status); }
+function orderStatusTone(item) {
+  return item.status==='canceled'?'muted':['draft','pending'].includes(item.status)?'warn':'';
+}
+function renderSalesOrders() {
+  const f=screen('salesOrders');
+  const matched=state.data.salesOrders.filter(item=>textMatch(f.term,item.code,customerName(item.customer),state.data.ownerNames[item.salesRep])&&
+    (!f.status||item.status===f.status)&&(!f.rep||item.salesRep===f.rep)&&(!f.start||item.date>=f.start)&&(!f.end||item.date<=f.end))
+    .sort((a,b)=>b.date.localeCompare(a.date)||b.code.localeCompare(a.code));
+  const toolbar=inlineSearch('salesOrders',f.term,'Tìm mã đơn, khách hàng hoặc nhân viên')+
+    inlineFilter('salesOrders','status','Trạng thái',[['','Tất cả'],...Object.entries(uiOrderStatuses)],f.status)+
+    inlineFilter('salesOrders','rep','Nhân viên phụ trách',[['','Tất cả'],...state.data.salespeople.map(p=>[p.username,p.name])],f.rep)+
+    filterDate('salesOrders','start','Từ ngày',f.start)+filterDate('salesOrders','end','Đến ngày',f.end);
+  return tableSection('Đơn hàng bán',matched.length+' đơn hàng',
+    ['Mã đơn hàng','Khách hàng','Ngày đặt','Nhân viên phụ trách','Trạng thái',['Tổng giá trị',true],'Thao tác'],
+    matched.map(item=>[td(linkButton(item.code,'sales-order-detail',item.code)),cell(customerName(item.customer)),cell(dateLabel(item.date)),
+      cell(state.data.ownerNames[item.salesRep]??item.salesRep??'—'),td(statusBadge(uiOrderStatuses[item.status],orderStatusTone(item))),moneyCell(item.total),
+      actionCell(orderEditable(item)&&button('Chỉnh sửa','sales-order-edit',item.code),
+        !orderEditable(item)&&orderAdvanceOptions(item.status).length>0&&button('Cập nhật trạng thái','sales-order-status',item.code),
+        (orderTransitions[item.status]??[]).includes('canceled')&&button('Hủy đơn','sales-order-cancel',item.code),
+        button('Tải PDF','sales-order-pdf',item.code))
+    ]),toolbar,'salesOrders',10,button('Tạo đơn hàng','sales-order-new','',true));
+}
+function salesOrderDetail(code) {
+  const item=byId(state.data.salesOrders,'code',code);
+  if (!item) return;
+  openDialog('Đơn hàng '+code,customerName(item.customer),
+    detailFields([['Ngày đặt',dateLabel(item.date)],['Nhân viên phụ trách',state.data.ownerNames[item.salesRep]??item.salesRep??'—'],
+      ['Báo giá liên quan',item.quoteCode||'—'],['Trạng thái',uiOrderStatuses[item.status]],
+      ['Địa chỉ giao hàng',item.deliveryAddress||'—'],['Ngày giao dự kiến',item.expectedDelivery?dateLabel(item.expectedDelivery):'—'],
+      ['Điều khoản thanh toán',item.paymentTerms||'—'],['Ghi chú',item.note||'—']])+
+    gridTable(['SKU','Sản phẩm',['Số lượng',true],['Đơn giá',true],['Chiết khấu',true],['Thuế',true],['Thành tiền',true]],
+      item.lines.map(line=>[cell(line.sku),cell(line.name),numberCell(line.qty),moneyCell(line.price),td(percent(line.discount),'num'),td(percent(line.tax),'num'),moneyCell(line.total)]))+
+    `<p class="quote-total">Tổng giá trị <strong>${showMoney(item.total)}</strong></p><div class="row-actions">
+    ${orderEditable(item)?button('Chỉnh sửa','sales-order-edit',code,true):''}
+    ${!orderEditable(item)&&orderAdvanceOptions(item.status).length>0?button('Cập nhật trạng thái','sales-order-status',code):''}
+    ${(orderTransitions[item.status]??[]).includes('canceled')?button('Hủy đơn','sales-order-cancel',code):''}
+    ${button('Tải PDF','sales-order-pdf',code)}</div>`,null,undefined,true);
+}
+function salesOrderLine(item={}) {
+  const options=[['','Chọn sản phẩm'],...state.data.products.filter(product=>
+    (product.enabled&&product.groupEnabled)||product.code===item.sku).map(product=>[product.code,product.code+' · '+product.name])];
+  return `<div class="quote-line order-line">
+    ${formField('sku','Sản phẩm',item.sku??'',{list:options,required:true})}
+    ${formField('qty','SL',item.qty??1,{type:'number',min:1,max:100000,required:true})}
+    ${formField('price','Đơn giá (VND)',item.price??'',{type:'number',min:0,max:100000000,required:true})}
+    ${formField('discount','CK (%)',item.discount??0,{type:'number',min:0,max:100,required:true})}
+    ${formField('tax','Thuế (%)',item.tax??0,{type:'number',min:0,max:100,required:true})}
+    <button type="button" class="btn quiet quote-remove" data-business="sales-order-line-remove" aria-label="Bỏ dòng sản phẩm">${icon('close')}</button>
+  </div>`;
+}
+function salesOrderEditor(code) {
+  const item=byId(state.data.salesOrders,'code',code);
+  const options=item?orderTransitions[item.status]:['draft','pending'];
+  const date=nowDate();
+  const fields=formField('customer','Khách hàng',item?.customer??'',{list:[['','Chọn khách hàng'],...state.data.customers.map(c=>[c.code,c.name+' · '+c.code])],required:true})+
+    formField('status','Trạng thái',item?.status??'draft',{list:options.map(status=>[status,uiOrderStatuses[status]])})+
+    formField('saleDate','Ngày đặt',item?.date??date,{type:'date',required:true})+
+    formField('expectedDelivery','Ngày giao dự kiến',item?.expectedDelivery??'',{type:'date'})+
+    (isManager()?formField('salesRep','Nhân viên kinh doanh phụ trách',item?.salesRep??'',{list:state.data.salespeople.map(p=>[p.username,p.name]),required:true}):'')+
+    formField('deliveryAddress','Địa chỉ giao hàng',item?.deliveryAddress??'',{wide:true})+
+    formField('paymentTerms','Điều khoản thanh toán',item?.paymentTerms??'',{wide:true})+
+    formField('note','Ghi chú',item?.note??'',{type:'textarea',wide:true});
+  openDialog(item?'Chỉnh sửa đơn hàng':'Tạo đơn hàng',item?.code??'',
+    `<div class="form-grid">${fields}</div><div class="quote-lines" id="sales-order-lines">${(item?.lines??[{}]).map(salesOrderLine).join('')}</div>
+    <div class="quote-footer">${button('Thêm dòng sản phẩm','sales-order-add')}<span>Tổng sau chiết khấu và thuế <strong id="sales-order-calculation">${showMoney(item?.total??0)}</strong></span></div>`,
+    form=>{
+      const data=formObject(form);
+      const lines=[...form.querySelectorAll('.order-line')].map(row=>Object.fromEntries([...row.querySelectorAll('[name]')].map(field=>[field.name,field.value])));
+      return save('/api/sales-orders/save',{...data,lines,code:item?.code??'',revision:item?.revision??'',create:!item},item?'Đã lưu đơn hàng.':'Đã tạo đơn hàng.');
+    },'Lưu đơn hàng',true);
+}
+function updateSalesOrderTotal(form) {
+  const rows=[...form.querySelectorAll('.order-line')];
+  const total=rows.reduce((sum,row)=>{
+    const value=name=>Number(row.querySelector('[name="'+name+'"]').value);
+    return sum+Math.round(Math.round(value('qty')*value('price')*(100-value('discount'))/100)*(100+value('tax'))/100);
+  },0);
+  form.querySelector('#sales-order-calculation').textContent=showMoney(total);
+  for (const row of rows) row.querySelector('.quote-remove').disabled=rows.length<=1;
+}
+function salesOrderStatusDialog(code) {
+  const item=byId(state.data.salesOrders,'code',code);
+  if (!item) return;
+  const options=orderAdvanceOptions(item.status);
+  if (!options.length) return;
+  openDialog('Cập nhật trạng thái đơn hàng',code,
+    `<div class="form-grid">${formField('status','Trạng thái mới',options[0],{list:options.map(s=>[s,uiOrderStatuses[s]]),required:true,wide:true})}</div>`,
+    form=>save('/api/sales-orders/status',{code,revision:item.revision,status:formValue(form,'status')},'Đã cập nhật trạng thái đơn hàng.'),'Lưu trạng thái');
+}
+function salesOrderCancelDialog(code) {
+  const item=byId(state.data.salesOrders,'code',code);
+  if (!item) return;
+  openDialog('Hủy đơn hàng',code,
+    `<p>Đơn hàng sẽ chuyển sang trạng thái Đã hủy và không thể khôi phục. Dữ liệu đơn hàng vẫn được lưu lại trong lịch sử.</p>
+    <div class="form-grid">${formField('reason','Lý do hủy (tùy chọn)','',{type:'textarea',wide:true})}</div>`,
+    form=>save('/api/sales-orders/cancel',{code,revision:item.revision,reason:formValue(form,'reason')},'Đã hủy đơn hàng.'),'Xác nhận hủy đơn');
+}
+async function salesOrderPdf(code) {
+  const item=byId(state.data.salesOrders,'code',code);
+  if (!item) return;
+  return exportReport('pdf',{
+    title:'Đơn hàng '+code,key:code,filename:'don-hang-'+code,
+    caption:customerName(item.customer)+' · Ngày đặt '+dateLabel(item.date)+' · '+uiOrderStatuses[item.status],
+    table:[['SKU','Sản phẩm','Số lượng','Đơn giá (VND)','Chiết khấu','Thuế','Thành tiền (VND)'],
+      ...item.lines.map(line=>[line.sku,line.name,line.qty,line.price,percent(line.discount),percent(line.tax),line.total])],
+    footer:'Tổng giá trị '+showMoney(item.total)+
+      (item.deliveryAddress?' · Giao tại: '+item.deliveryAddress:'')+
+      (item.paymentTerms?' · ĐK thanh toán: '+item.paymentTerms:'')+(item.note?' · '+item.note:'')
+  });
 }
 
 function financeOrders() {
@@ -1530,7 +1658,7 @@ const businessViews={
   overview:renderOverview,orders:renderOrders,rfm:renderRfm,import:renderImport,
   customers:()=>renderCustomers(),assignment:()=>renderCustomers(true),
   products:()=>renderProducts(),groups:()=>renderProducts('groups'),prices:()=>renderProducts('prices'),productLines:()=>renderProducts('lines'),
-  quotes:renderQuotes,requests:renderRequests,finance:renderFinance,accounts:renderAccounts,config:renderConfig,audit:renderAudit,
+  quotes:renderQuotes,requests:renderRequests,salesOrders:renderSalesOrders,finance:renderFinance,accounts:renderAccounts,config:renderConfig,audit:renderAudit,
   analytics:renderAnalytics,behavior:renderBehavior,reports:renderReports,productAnalytics:renderProductAnalytics,
   customerAnalytics:renderCustomerAnalytics,churnRisk:renderChurnRisk
 };
@@ -1576,6 +1704,22 @@ document.addEventListener('click',event=>{
     'quote-detail':()=>quoteDetail(key),'quote-edit':()=>quoteEditor(key),'quote-new':()=>quoteEditor(''),
     'quote-convert':()=>quoteConvertDialog(key),'quote-view-order':()=>viewConvertedOrder(key),
     'request-detail':()=>requestDetail(key),'request-edit':()=>requestEditor(key),'request-new':()=>requestEditor(''),
+    'sales-order-detail':()=>salesOrderDetail(key),'sales-order-edit':()=>salesOrderEditor(key),'sales-order-new':()=>salesOrderEditor(''),
+    'sales-order-status':()=>salesOrderStatusDialog(key),'sales-order-cancel':()=>salesOrderCancelDialog(key),
+    'sales-order-pdf':()=>salesOrderPdf(key).catch(error=>notify(error.message)),
+    'sales-order-add':()=>{
+      const list=document.getElementById('sales-order-lines');
+      if (list.children.length>=40) return;
+      list.insertAdjacentHTML('beforeend',salesOrderLine());
+      list.lastElementChild.querySelector('select').focus();
+      updateSalesOrderTotal(list.closest('form'));
+    },
+    'sales-order-line-remove':()=>{
+      const form=choice.closest('form');
+      if (form.querySelectorAll('.order-line').length<2) return;
+      choice.closest('.order-line').remove();
+      updateSalesOrderTotal(form);
+    },
     'quote-pdf':()=>quotePdf(key).catch(error=>notify(error.message)),
     'quote-add':()=>{
       const list=document.getElementById('quote-lines');
@@ -1705,9 +1849,12 @@ dialog.addEventListener('change',event=>{
   const row=event.target.closest('.quote-line');
   if (!row) return;
   if (event.target.name==='sku') row.querySelector('[name="price"]').value=state.products.get(event.target.value)?.price??'';
-  updateQuoteTotal(row.closest('form'));
+  if (row.classList.contains('order-line')) updateSalesOrderTotal(row.closest('form'));
+  else updateQuoteTotal(row.closest('form'));
 });
 dialog.addEventListener('input',event=>{
   const row=event.target.closest('.quote-line');
-  if (row&&event.target.tagName==='INPUT') updateQuoteTotal(row.closest('form'));
+  if (!row||event.target.tagName!=='INPUT') return;
+  if (row.classList.contains('order-line')) updateSalesOrderTotal(row.closest('form'));
+  else updateQuoteTotal(row.closest('form'));
 });
