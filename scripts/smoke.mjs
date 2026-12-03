@@ -186,6 +186,126 @@ await role('lan');
 await post('sales-orders/save',{...directOrder,create:true,salesRep:'lan'},404);
 await role('manager');
 
+// Phân hệ 2.4 — Quản lý kho
+await role('admin');
+await post('account/save',{username:'kho',name:'Nguyễn Kho',role:'warehouse',enabled:true,import_allowed:false,password:credential,create:true});
+await role('manager');
+await post('suppliers/save',{code:'QA-SUP',name:'Nhà cung cấp QA',contact:'Ông A',phone:'0901234567',email:'supplier@example.com',address:'Hà Nội',enabled:true,create:true},403);
+
+manager=await post('customers/save',{code:'QA-CUSTOMER-WH',name:'Công ty mô phỏng kho',sector:'Sản xuất',branch:'NAM',owner:'',create:true});
+const whOrderPayload={create:true,customer:'QA-CUSTOMER-WH',status:'pending',saleDate:'2026-11-29',salesRep:'minh',
+  deliveryAddress:'123 Đường ABC',paymentTerms:'Thanh toán 30 ngày.',note:'Đơn hàng phục vụ kiểm thử kho.',
+  lines:[{sku:'QA-SKU',qty:10,price:8600000,discount:0,tax:0}]};
+manager=await post('sales-orders/save',whOrderPayload);
+let whOrder=manager.salesOrders.find(item=>item.note===whOrderPayload.note);
+const whOrderCode=whOrder.code;
+manager=await post('sales-orders/status',{code:whOrderCode,revision:whOrder.revision,status:'confirmed'});
+whOrder=manager.salesOrders.find(item=>item.code===whOrderCode);
+assert.equal(whOrder.status,'confirmed');
+await post('sales-orders/status',{code:whOrderCode,revision:whOrder.revision,status:'partially_delivered'},422);
+
+let kho=await role('kho');
+await post('suppliers/save',{code:'QA-SUP',name:'X',enabled:true,create:true,phone:'bad-phone'},422);
+kho=await post('suppliers/save',{code:'QA-SUP',name:'Nhà cung cấp QA',contact:'Ông A',phone:'0901234567',email:'supplier@example.com',address:'Hà Nội',enabled:true,create:true});
+assert.ok(kho.suppliers.some(item=>item.code==='QA-SUP'));
+
+assert.equal(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first(),null);
+kho=await post('warehouse/receipts/save',{create:true,warehouse:'KHO-NAM',supplier:'QA-SUP',receivedDate:'2026-12-01',note:'Nhập hàng kiểm thử.',lines:[{sku:'QA-SKU',qtyExpected:20,unitCost:5000000}]});
+let whReceipt=kho.goodsReceipts.find(item=>item.note==='Nhập hàng kiểm thử.');
+assert.equal(whReceipt.status,'draft');
+await post('warehouse/receipts/save',{create:true,warehouse:'KHO-NAM',supplier:'QA-SUP',receivedDate:'2026-12-02',lines:[{sku:'QA-SKU',qtyExpected:0}]},422);
+await post('warehouse/receipts/save',{create:true,warehouse:'KHO-NAM',supplier:'QA-SUP',receivedDate:'2026-12-02',lines:[{sku:'UNKNOWN-SKU',qtyExpected:1}]},422);
+assert.equal(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first(),null);
+
+kho=await post('warehouse/receipts/confirm',{code:whReceipt.code,revision:whReceipt.revision,lines:[{sku:'QA-SKU',qty:20}]});
+let whReceiptAfter=kho.goodsReceipts.find(item=>item.code===whReceipt.code);
+assert.equal(whReceiptAfter.status,'confirmed');
+assert.equal(whReceiptAfter.confirmed_by,'kho');
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,20);
+await post('warehouse/receipts/confirm',{code:whReceipt.code,revision:whReceiptAfter.revision},422);
+
+await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Vượt đơn.',lines:[{sku:'QA-SKU',qty:11}]},422);
+await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',issuedDate:'2026-12-01',note:'Xuất không đơn, vượt khả dụng.',lines:[{sku:'QA-SKU',qty:15}]},422);
+
+kho=await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Xuất đợt 1.',lines:[{sku:'QA-SKU',qty:4}]});
+let whIssue1=kho.goodsIssues.find(item=>item.note==='Xuất đợt 1.');
+assert.equal(whIssue1.status,'draft');
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,20);
+
+kho=await post('warehouse/issues/confirm',{code:whIssue1.code,revision:whIssue1.revision});
+let whIssue1After=kho.goodsIssues.find(item=>item.code===whIssue1.code);
+assert.equal(whIssue1After.status,'confirmed');
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,16);
+let whOrderAfterIssue1=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
+assert.equal(whOrderAfterIssue1.status,'partially_delivered');
+await post('warehouse/issues/confirm',{code:whIssue1.code,revision:whIssue1After.revision},422);
+await role('manager');
+await post('sales-orders/status',{code:whOrderCode,revision:whOrderAfterIssue1.revision,status:'completed'},422);
+await role('kho');
+
+kho=await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',orderCode:whOrderCode,issuedDate:'2026-12-02',note:'Xuất đợt 2.',lines:[{sku:'QA-SKU',qty:6}]});
+let whIssue2=kho.goodsIssues.find(item=>item.note==='Xuất đợt 2.');
+kho=await post('warehouse/issues/confirm',{code:whIssue2.code,revision:whIssue2.revision});
+let whIssue2After=kho.goodsIssues.find(item=>item.code===whIssue2.code);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,10);
+let whOrderAfterIssue2=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
+assert.equal(whOrderAfterIssue2.status,'completed');
+
+kho=await post('warehouse/issues/cancel',{code:whIssue2.code,revision:whIssue2After.revision,reason:'Kiểm thử đảo kho.'});
+let whIssue2Reversed=kho.goodsIssues.find(item=>item.code===whIssue2.code);
+assert.equal(whIssue2Reversed.status,'confirmed');
+assert.equal(whIssue2Reversed.reversed_by,'kho');
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,16);
+let whOrderAfterReversal=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
+assert.equal(whOrderAfterReversal.status,'partially_delivered');
+await post('warehouse/issues/cancel',{code:whIssue2.code,revision:whIssue2Reversed.revision,reason:'Thử đảo lần 2.'},422);
+
+kho=await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',issuedDate:'2026-12-02',note:'Phiếu xuất sẽ hủy.',lines:[{sku:'QA-SKU',qty:2}]});
+let whDraftIssue=kho.goodsIssues.find(item=>item.note==='Phiếu xuất sẽ hủy.');
+kho=await post('warehouse/issues/cancel',{code:whDraftIssue.code,revision:whDraftIssue.revision});
+let whDraftIssueAfter=kho.goodsIssues.find(item=>item.code===whDraftIssue.code);
+assert.equal(whDraftIssueAfter.status,'canceled');
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,16);
+
+kho=await post('warehouse/stocktakings/save',{create:true,warehouse:'KHO-NAM',takenDate:'2026-12-03',note:'Kiểm kê kiểm thử.',lines:[{sku:'QA-SKU',actualQty:18,reason:'Kiểm đếm lại.'}]});
+let whStocktaking=kho.stocktakings.find(item=>item.note==='Kiểm kê kiểm thử.');
+assert.equal(whStocktaking.lines[0].system_qty,16);
+kho=await post('warehouse/stocktakings/confirm',{code:whStocktaking.code,revision:whStocktaking.revision});
+let whStocktakingAfter=kho.stocktakings.find(item=>item.code===whStocktaking.code);
+assert.equal(whStocktakingAfter.status,'confirmed');
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,18);
+await post('warehouse/stocktakings/confirm',{code:whStocktaking.code,revision:whStocktakingAfter.revision},422);
+
+kho=await post('warehouse/min-levels/save',{warehouse:'KHO-NAM',sku:'QA-SKU',minQty:20,staleDays:30});
+let whStockRow=kho.stock.find(item=>item.warehouse==='KHO-NAM'&&item.sku==='QA-SKU');
+assert.equal(whStockRow.status,'low');
+assert.equal(whStockRow.minQty,20);
+assert.equal(whStockRow.actualQty,18);
+
+kho=await post('warehouse/opening-balance/save',{warehouse:'KHO-BAC',asOfDate:'2026-12-01',lines:[{sku:'QA-SKU',qty:50,unitCost:4800000}]});
+let whStockRowBac=kho.stock.find(item=>item.warehouse==='KHO-BAC'&&item.sku==='QA-SKU');
+assert.equal(whStockRowBac.actualQty,50);
+assert.equal(whStockRowBac.openingQty,50);
+await post('warehouse/opening-balance/save',{warehouse:'KHO-BAC',asOfDate:'2026-12-01',lines:[{sku:'QA-SKU',qty:10}]},422);
+
+await role('lan');
+await post('warehouse/min-levels/save',{warehouse:'KHO-NAM',sku:'QA-SKU',minQty:5,staleDays:30},403);
+await post('warehouse/receipts/confirm',{code:whReceipt.code,revision:whReceiptAfter.revision},403);
+const staffWarehouseView=await expect(get(),200);
+assert.equal(staffWarehouseView.goodsReceipts.length,0);
+assert.equal(staffWarehouseView.suppliers.length,0);
+const staffStockRows=staffWarehouseView.stock.filter(item=>item.sku==='QA-SKU');
+assert.ok(staffStockRows.length>=2);
+assert.ok(staffStockRows.every(item=>Object.keys(item).sort().join(',')===['available','name','sku','status'].sort().join(',')));
+
+const whReconcile=await env.DB.prepare(
+  "SELECT SUM(CASE WHEN direction='in' THEN qty ELSE -qty END) AS total FROM stock_movements WHERE warehouse=? AND sku=?"
+).bind('KHO-NAM','QA-SKU').first();
+const whBalance=await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first();
+assert.equal(whBalance.qty,whReconcile.total);
+
+await role('manager');
+
 await post('payments/save',{order:'DKB-202611-009',date:'2026-11-30',amount:1000,method:'transfer'},403);
 
 const accountant=await role('ketoan');
@@ -365,4 +485,4 @@ assert.equal(recovered.profile.id,'ketoan');
 await post('logout',{});
 await post('login',{username:'ketoan',password:recoveryTemporary},401);
 assert.equal((await post('login',{username:'ketoan',password:recoveryReplacement})).profile.id,'ketoan');
-console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes and seven business modules.');
+console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes and eight business modules.');

@@ -40,10 +40,28 @@ Sau khi thiết lập `admin`, vào **Quản trị hệ thống → Tài khoản
 | `manager` | Trưởng phòng kinh doanh | Phân công khách hàng, xem toàn bộ khách hàng, chạy RFM |
 | `lan`, `minh` | Nhân viên kinh doanh | Xem khách hàng được giao, lập báo giá, yêu cầu đổi mật khẩu |
 | `ketoan` | Kế toán | Nhập Excel hoặc CSV, ghi nhận thanh toán |
+| *(tạo mới với vai trò* `Nhân viên kho` *)* | Nhân viên kho | Lập và xác nhận phiếu nhập/xuất/kiểm kê, thiết lập mức tồn tối thiểu, nhập tồn đầu kỳ |
 
 Để đổi mật khẩu, nhân viên dùng **Menu tài khoản → Yêu cầu đổi mật khẩu**. Quản trị viên chọn **Chỉnh sửa** tại tài khoản có yêu cầu rồi cấp mật khẩu tạm. Người dùng đăng nhập bằng mật khẩu tạm và đặt mật khẩu mới để vào hệ thống.
 
 Nếu quên mật khẩu, chọn **Quên mật khẩu?** ngay dưới nút **Đăng nhập**, nhập tên đăng nhập và bấm **Gửi yêu cầu**. Màn hình dùng cùng một thông báo cho các tên đăng nhập hợp lệ. Quản trị viên xác minh người gửi qua kênh liên hệ nội bộ, sau đó mở **Tài khoản và quyền → Chỉnh sửa**, đánh dấu đã xác minh và cấp mật khẩu tạm. Khi đăng nhập bằng mật khẩu tạm, người dùng phải đặt mật khẩu mới.
+
+## Quản lý kho
+
+Vai trò `Nhân viên kho` (tạo tại **Quản trị hệ thống → Tài khoản và quyền → Thêm tài khoản**, chọn vai trò *Nhân viên kho*) thao tác phân hệ kho; Admin, Trưởng phòng kinh doanh, Kế toán và Nhân viên kho đều xem được toàn bộ dữ liệu kho; Nhân viên kinh doanh chỉ xem tồn khả dụng rút gọn theo SKU.
+
+Có 2 kho khởi tạo sẵn theo chi nhánh: `KHO-BAC` (Kho Miền Bắc) và `KHO-NAM` (Kho Miền Nam). Trước khi lập phiếu nhập, tạo nhà cung cấp tại trang **Nhà cung cấp**.
+
+Luồng cơ bản:
+
+1. **Nhập kho**: lập phiếu nhập (Nháp) → sửa số lượng/đơn giá → **Xác nhận** để cộng vào tồn thực tế. Phiếu đã xác nhận không sửa được; cần điều chỉnh thì dùng Kiểm kê.
+2. **Xuất kho**: lập phiếu xuất, có thể gắn với một đơn hàng bán đang ở trạng thái Đã xác nhận/Đang xử lý/Giao một phần (chỉ tạo được khi còn số lượng chưa xuất hết và còn tồn khả dụng) → **Xác nhận** để trừ tồn thực tế; đơn hàng liên quan tự chuyển sang Giao một phần hoặc Hoàn thành theo số đã xuất. Có thể xuất nhiều đợt cho một đơn. Phiếu đã xác nhận có thể **Đảo kho** để hoàn lại tồn và lùi trạng thái đơn hàng, vẫn giữ lịch sử.
+3. **Kiểm kê**: lập phiếu, nhập số lượng thực tế đếm được cho từng SKU → **Xác nhận** để tự tạo điều chỉnh tăng/giảm theo chênh lệch với tồn hệ thống.
+4. **Tồn đầu kỳ**: tại trang **Tồn kho**, dùng **Nhập tồn đầu kỳ** để ghi nhận tồn ban đầu theo kho/SKU (một lần duy nhất mỗi kho/SKU; dữ liệu đơn hàng đã nhập từ AMIS MISA trước đây không bị tính lại thành phiếu xuất).
+
+Trang **Cảnh báo tồn kho** liệt kê sản phẩm hết hàng, dưới mức tồn tối thiểu và tồn lâu không phát sinh xuất kho (mức tối thiểu và số ngày tồn lâu thiết lập theo từng SKU tại trang Tồn kho hoặc Cảnh báo). Trang **Báo cáo kho** xuất Excel, CSV hoặc PDF.
+
+Giới hạn hiện tại: không có bảng giữ hàng riêng (số đang giữ tính động từ đơn hàng); không lưu trạng thái đã xem cảnh báo; nhập tồn đầu kỳ chỉ qua form nhiều dòng, không có import CSV hàng loạt; giá trị tồn kho chỉ tính được cho SKU có dữ liệu giá vốn (từ tồn đầu kỳ hoặc phiếu nhập đã xác nhận).
 
 ## Đưa mã lên GitHub riêng tư
 

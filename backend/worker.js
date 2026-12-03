@@ -449,7 +449,11 @@ async function api(request, db, url, visitor) {
     '/api/customers/save','/api/customers/assign','/api/products/save','/api/groups/save','/api/prices/save',
     '/api/quotes/save','/api/quotes/convert','/api/requests/save','/api/sales-orders/save','/api/sales-orders/cancel','/api/sales-orders/status',
     '/api/payments/save','/api/account/save','/api/rfm/run','/api/rfm/config',
-    '/api/orders/delivery','/api/orders/revenue','/api/product-lines/save'
+    '/api/orders/delivery','/api/orders/revenue','/api/product-lines/save',
+    '/api/suppliers/save','/api/warehouse/receipts/save','/api/warehouse/receipts/confirm','/api/warehouse/receipts/cancel',
+    '/api/warehouse/issues/save','/api/warehouse/issues/confirm','/api/warehouse/issues/cancel',
+    '/api/warehouse/stocktakings/save','/api/warehouse/stocktakings/confirm','/api/warehouse/stocktakings/cancel',
+    '/api/warehouse/min-levels/save','/api/warehouse/opening-balance/save'
   ].includes(route)) {
     const data=await jsonBody(request);
     if (route==='/api/account/save') await setAccount(db,account,data);
@@ -473,6 +477,18 @@ async function api(request, db, url, visitor) {
       if (route==='/api/payments/save') await postPayment(db,account,directory,data);
       if (route==='/api/orders/delivery') await setDeliveryStatus(db,account,directory,data);
       if (route==='/api/orders/revenue') await setRevenueRecorded(db,account,directory,data);
+      if (route==='/api/suppliers/save') await updateSupplier(db,account,data);
+      if (route==='/api/warehouse/receipts/save') await updateGoodsReceipt(db,account,directory,data);
+      if (route==='/api/warehouse/receipts/confirm') await confirmGoodsReceipt(db,account,directory,data);
+      if (route==='/api/warehouse/receipts/cancel') await cancelGoodsReceipt(db,account,data);
+      if (route==='/api/warehouse/issues/save') await updateGoodsIssue(db,account,directory,data);
+      if (route==='/api/warehouse/issues/confirm') await confirmGoodsIssue(db,account,directory,data);
+      if (route==='/api/warehouse/issues/cancel') await cancelGoodsIssue(db,account,data);
+      if (route==='/api/warehouse/stocktakings/save') await updateStocktaking(db,account,directory,data);
+      if (route==='/api/warehouse/stocktakings/confirm') await confirmStocktaking(db,account,directory,data);
+      if (route==='/api/warehouse/stocktakings/cancel') await cancelStocktaking(db,account,data);
+      if (route==='/api/warehouse/min-levels/save') await saveMinLevel(db,account,directory,data);
+      if (route==='/api/warehouse/opening-balance/save') await saveOpeningBalance(db,account,directory,data);
     }
     const updated=await findAccount(db,account.username);
     if (updated.auth_version !== account.auth_version) {

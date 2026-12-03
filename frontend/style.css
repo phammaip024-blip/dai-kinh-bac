@@ -406,6 +406,20 @@ td .row-actions { flex-wrap: nowrap; }
   align-items: end; gap: 7px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field);
 }
 .quote-line .btn { margin-bottom: 1px; }
+.line-row {
+  display: grid; align-items: end; gap: 7px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field);
+}
+.line-row .btn { margin-bottom: 1px; }
+.receipt-line { grid-template-columns: minmax(135px,2fr) minmax(70px,.8fr) minmax(110px,1fr) auto; }
+.issue-line { grid-template-columns: minmax(135px,2fr) minmax(70px,.8fr) auto; }
+.stocktaking-line { grid-template-columns: minmax(135px,2fr) minmax(90px,.9fr) minmax(140px,1.4fr) auto; }
+.opening-line { grid-template-columns: minmax(135px,2fr) minmax(90px,.9fr) minmax(110px,1fr) auto; }
+.bar-list { display: grid; gap: 9px; padding: 4px 14px 14px; }
+.bar-row { display: grid; grid-template-columns: minmax(90px,1fr) minmax(0,2.4fr) minmax(70px,auto); align-items: center; gap: 10px; font-size: .86rem; }
+.bar-label { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-track { height: 10px; border-radius: 6px; background: var(--field); overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 6px; background: var(--brand); }
+.bar-value { text-align: right; font-weight: 650; }
 .quote-footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; color: var(--muted); font-size: .86rem; }
 .quote-footer strong, .quote-total strong { color: var(--brand-strong); }
 .quote-total { text-align: right; padding: 10px 4px; }
@@ -463,8 +477,8 @@ td .row-actions { flex-wrap: nowrap; }
   .insight-grid { grid-template-columns: minmax(0,1fr); }
   .table-tools { gap: 6px; padding-inline: 9px; }
   .threshold-set { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .quote-line { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .quote-line .form-field:first-child { grid-column: 1/-1; }
+  .quote-line, .line-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .quote-line .form-field:first-child, .line-row .form-field:first-child { grid-column: 1/-1; }
   .report-toolbar { gap: 8px; }
 }
 

@@ -5,11 +5,16 @@ const uiQuoteStatuses={draft:'Bản nháp',pending_approval:'Chờ phê duyệt'
 const uiRequestStatuses={moi:'Mới',dang_xu_ly:'Đang xử lý',da_bao_gia:'Đã báo giá',hoan_tat:'Hoàn tất',huy:'Đã hủy'};
 const uiPaymentMethods={transfer:'Chuyển khoản',cash:'Tiền mặt',other:'Khác'};
 const uiDebtStatuses={unpaid:'Chưa thanh toán',partial:'Thanh toán một phần',paid:'Đã thanh toán'};
+const uiDocStatuses={draft:'Nháp',confirmed:'Đã xác nhận',canceled:'Đã hủy'};
+const uiStockStatuses={ok:'Bình thường',low:'Dưới mức tối thiểu',out:'Hết hàng',stale:'Tồn lâu'};
+const uiMovementReasons={receipt:'Nhập kho',issue:'Xuất kho',issue_reversal:'Đảo phiếu xuất',adjustment_in:'Điều chỉnh tăng (kiểm kê)',
+  adjustment_out:'Điều chỉnh giảm (kiểm kê)',opening_balance:'Tồn đầu kỳ'};
 const uiSections=[
   ['analysis','Phân tích kinh doanh','grid',['overview','analytics','behavior','productAnalytics','customerAnalytics','churnRisk']],
   ['customers','Quản lý khách hàng','users',['customers','assignment']],
   ['products','Sản phẩm và bảng giá','box',['products','productLines','groups','prices']],
   ['sales','Bán hàng và dữ liệu','orders',['requests','quotes','salesOrders','orders','import','finance']],
+  ['warehouse','Quản lý kho','box',['warehouseDashboard','warehouseReceipts','warehouseIssues','warehouseStock','warehouseStocktaking','warehouseAlerts','warehouseReports','suppliers']],
   ['insights','Phân khúc và báo cáo','repeat',['rfm','reports']],
   ['admin','Quản trị hệ thống','shield',['accounts','config','audit']]
 ];
@@ -18,6 +23,7 @@ const branchName=code=>({BAC:'Miền Bắc',NAM:'Miền Nam'})[code]??'—';
 const isAdmin=()=>state.data?.profile?.role==='admin';
 const isManager=()=>state.data?.profile?.role==='manager';
 const isAccounting=()=>state.data?.profile?.role==='accounting';
+const isWarehouseOps=()=>!!state.data?.profile?.canWarehouseOps;
 const screen=name=>state.screens[name]??(state.screens[name]={});
 const textMatch=(term,...values)=>{
   const normalize=value=>String(value??'').normalize('NFD').replace(/\p{M}/gu,'').toLocaleLowerCase('vi').replaceAll('đ','d');
@@ -41,7 +47,8 @@ const btnIcon=key=>icon(key);
 const textWithIcon=(label,symbol)=>`${btnIcon(symbol)} <span>${html(label)}</span>`;
 
 function defaultPage(profile) {
-  return profile.role==='admin'?'accounts':profile.role==='accounting'?'import':profile.canAnalyze?'overview':'customers';
+  return profile.role==='admin'?'accounts':profile.role==='warehouse'?'warehouseDashboard':
+    profile.role==='accounting'?'import':profile.canAnalyze?'overview':'customers';
 }
 function pageAllowed(page,profile) {
   if (!profile) return false;
@@ -53,6 +60,8 @@ function pageAllowed(page,profile) {
   if (page==='requests') return profile.canRequests;
   if (page==='salesOrders') return profile.canOrders;
   if (page==='finance') return profile.canFinance;
+  if (['warehouseDashboard','warehouseReceipts','warehouseIssues','warehouseStocktaking','warehouseAlerts','warehouseReports','suppliers'].includes(page)) return profile.canWarehouseFull;
+  if (page==='warehouseStock') return profile.canWarehouseFull || profile.canWarehouseBasic;
   if (page==='import') return profile.canImport;
   if (['accounts','config','audit'].includes(page)) return profile.role==='admin';
   return page==='orders';
@@ -570,7 +579,9 @@ const orderTransitions={draft:['draft','pending','canceled'],pending:['pending',
   confirmed:['confirmed','processing','canceled'],processing:['processing','partially_delivered','completed','canceled'],
   partially_delivered:['partially_delivered','completed','canceled'],completed:[],canceled:[]};
 function orderEditable(item) { return ['draft','pending'].includes(item.status); }
-function orderAdvanceOptions(status) { return (orderTransitions[status]??[]).filter(s=>s!=='canceled'&&s!==status); }
+function orderAdvanceOptions(status) {
+  return (orderTransitions[status]??[]).filter(s=>!['canceled','partially_delivered','completed'].includes(s)&&s!==status);
+}
 function orderStatusTone(item) {
   return item.status==='canceled'?'muted':['draft','pending'].includes(item.status)?'warn':'';
 }
@@ -680,6 +691,531 @@ async function salesOrderPdf(code) {
       (item.deliveryAddress?' · Giao tại: '+item.deliveryAddress:'')+
       (item.paymentTerms?' · ĐK thanh toán: '+item.paymentTerms:'')+(item.note?' · '+item.note:'')
   });
+}
+
+const warehouseName=code=>state.data.warehouses?.find(w=>w.code===code)?.name??code;
+const supplierName=code=>state.data.suppliers?.find(s=>s.code===code)?.name??code;
+const productName=sku=>state.products.get(sku)?.name??sku;
+function docStatusTone(item) { return item.status==='canceled'?'muted':item.status==='draft'?'warn':''; }
+function stockStatusTone(status) { return status==='ok'?'':status==='stale'?'muted':'warn'; }
+function barList(title,caption,rows) {
+  const max=Math.max(1,...rows.map(row=>row.value));
+  return `<section class="panel"><div class="panel-head"><div><h2>${html(title)}</h2><p>${html(caption)}</p></div></div>
+    ${rows.length?`<div class="bar-list">${rows.map(row=>`<div class="bar-row">
+      <span class="bar-label" title="${html(row.label)}">${html(row.label)}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2,row.value/max*100)}%"></div></div>
+      <span class="bar-value">${nf.format(row.value)}</span>
+    </div>`).join('')}</div>` : '<p class="empty">Chưa có dữ liệu trong kỳ.</p>'}</section>`;
+}
+
+function renderSuppliers() {
+  const f=screen('suppliers');
+  const items=(state.data.suppliers??[]).filter(item=>textMatch(f.term,item.code,item.name,item.contact,item.phone));
+  return tableSection('Nhà cung cấp',items.length+' nhà cung cấp',
+    ['Mã','Tên nhà cung cấp','Liên hệ','Điện thoại','Trạng thái','Thao tác'],
+    items.map(item=>[cell(item.code),cell(item.name),cell(item.contact||'—'),cell(item.phone||'—'),td(enabledBadge(item.enabled)),
+      actionCell(isWarehouseOps()&&button('Chỉnh sửa','supplier-edit',item.code))]),
+    inlineSearch('suppliers',f.term,'Tìm mã, tên hoặc liên hệ'),'suppliers',12,
+    isWarehouseOps()?button('Thêm nhà cung cấp','supplier-new','',true):'');
+}
+function supplierDialog(code) {
+  const item=code?byId(state.data.suppliers,'code',code):null;
+  if (code && !item) return;
+  const fields=formField('code','Mã nhà cung cấp',item?.code??'',{required:true,readonly:!!item})+
+    formField('name','Tên nhà cung cấp',item?.name??'',{required:true,wide:true})+
+    formField('contact','Người liên hệ',item?.contact??'')+formField('phone','Điện thoại',item?.phone??'',{type:'tel'})+
+    formField('email','Email',item?.email??'',{type:'email'})+formField('address','Địa chỉ',item?.address??'',{type:'textarea',wide:true})+
+    formField('enabled','Trạng thái',item?.enabled??1,{list:[['1','Hoạt động'],['0','Ngừng hoạt động']]});
+  openDialog(item?'Chỉnh sửa nhà cung cấp':'Thêm nhà cung cấp',item?.code??'',`<div class="form-grid">${fields}</div>`,
+    form=>save('/api/suppliers/save',{...formObject(form),enabled:formValue(form,'enabled')==='1',revision:item?.revision??'',create:!item},
+      item?'Đã lưu nhà cung cấp.':'Đã thêm nhà cung cấp.'),'Lưu nhà cung cấp');
+}
+
+function renderWarehouseReceipts() {
+  const f=screen('warehouseReceipts');
+  const items=(state.data.goodsReceipts??[]).filter(item=>textMatch(f.term,item.code,supplierName(item.supplier))&&
+    (!f.status||item.status===f.status)&&(!f.start||item.received_date>=f.start)&&(!f.end||item.received_date<=f.end))
+    .sort((a,b)=>b.received_date.localeCompare(a.received_date)||b.code.localeCompare(a.code));
+  const toolbar=inlineSearch('warehouseReceipts',f.term,'Tìm mã phiếu hoặc nhà cung cấp')+
+    inlineFilter('warehouseReceipts','status','Trạng thái',[['','Tất cả'],...Object.entries(uiDocStatuses)],f.status)+
+    filterDate('warehouseReceipts','start','Từ ngày',f.start)+filterDate('warehouseReceipts','end','Đến ngày',f.end);
+  return tableSection('Phiếu nhập kho',items.length+' phiếu',
+    ['Mã phiếu','Kho','Nhà cung cấp','Ngày nhập','Trạng thái',['Số dòng',true],'Thao tác'],
+    items.map(item=>[td(linkButton(item.code,'receipt-detail',item.code)),cell(warehouseName(item.warehouse)),cell(supplierName(item.supplier)),
+      cell(dateLabel(item.received_date)),td(statusBadge(uiDocStatuses[item.status],docStatusTone(item))),numberCell(item.lines.length),
+      actionCell(isWarehouseOps()&&item.status==='draft'&&button('Sửa','receipt-edit',item.code),
+        isWarehouseOps()&&item.status==='draft'&&button('Xác nhận','receipt-confirm',item.code),
+        isWarehouseOps()&&item.status==='draft'&&button('Hủy','receipt-cancel',item.code),
+        button('Tải PDF','receipt-pdf',item.code))
+    ]),toolbar,'warehouseReceipts',10,isWarehouseOps()?button('Lập phiếu nhập','receipt-new','',true):'');
+}
+function receiptDetail(code) {
+  const item=byId(state.data.goodsReceipts,'code',code);
+  if (!item) return;
+  openDialog('Phiếu nhập '+code,supplierName(item.supplier),
+    detailFields([['Kho',warehouseName(item.warehouse)],['Nhà cung cấp',supplierName(item.supplier)],['Ngày nhập',dateLabel(item.received_date)],
+      ['Người lập',item.creator],['Trạng thái',uiDocStatuses[item.status]],['Người xác nhận',item.confirmed_by||'—'],
+      ['Thời điểm xác nhận',item.confirmed_at?fullTimestamp(item.confirmed_at):'—'],['Ghi chú',item.note||'—']])+
+    gridTable(['SKU','Sản phẩm',['SL dự kiến',true],['SL thực nhận',true],['Đơn giá nhập',true]],
+      item.lines.map(line=>[cell(line.sku),cell(productName(line.sku)),numberCell(line.qty_expected),numberCell(line.qty_received),
+        line.unit_cost!=null?moneyCell(line.unit_cost):cell('—')]))+
+    `<div class="row-actions">
+    ${isWarehouseOps()&&item.status==='draft'?button('Sửa','receipt-edit',code,true):''}
+    ${isWarehouseOps()&&item.status==='draft'?button('Xác nhận','receipt-confirm',code):''}
+    ${isWarehouseOps()&&item.status==='draft'?button('Hủy','receipt-cancel',code):''}
+    ${button('Tải PDF','receipt-pdf',code)}</div>`,null,undefined,true);
+}
+function receiptLine(item={}) {
+  const options=[['','Chọn sản phẩm'],...state.data.products.filter(p=>(p.enabled&&p.groupEnabled)||p.code===item.sku).map(p=>[p.code,p.code+' · '+p.name])];
+  return `<div class="line-row receipt-line">
+    ${formField('sku','Sản phẩm',item.sku??'',{list:options,required:true})}
+    ${formField('qtyExpected','SL dự kiến',item.qty_expected??1,{type:'number',min:1,max:100000,required:true})}
+    ${formField('unitCost','Đơn giá nhập (VND)',item.unit_cost??'',{type:'number',min:0,max:100000000})}
+    <button type="button" class="btn quiet quote-remove" data-business="receipt-line-remove" aria-label="Bỏ dòng sản phẩm">${icon('close')}</button>
+  </div>`;
+}
+function updateReceiptTotal(form) {
+  const rows=[...form.querySelectorAll('.receipt-line')];
+  const total=rows.reduce((sum,row)=>{
+    const qty=Number(row.querySelector('[name="qtyExpected"]').value)||0;
+    const cost=Number(row.querySelector('[name="unitCost"]').value)||0;
+    return sum+qty*cost;
+  },0);
+  const el=form.querySelector('#receipt-calculation');
+  if (el) el.textContent=showMoney(total);
+  for (const row of rows) row.querySelector('.quote-remove').disabled=rows.length<=1;
+}
+function receiptEditor(code) {
+  const item=code?byId(state.data.goodsReceipts,'code',code):null;
+  if (code && !item) return;
+  const fields=formField('warehouse','Kho nhập',item?.warehouse??state.data.warehouses[0]?.code??'',
+      {list:state.data.warehouses.map(w=>[w.code,w.name]),required:true})+
+    formField('supplier','Nhà cung cấp',item?.supplier??'',
+      {list:[['','Chọn nhà cung cấp'],...state.data.suppliers.filter(s=>s.enabled||s.code===item?.supplier).map(s=>[s.code,s.name])],required:true})+
+    formField('receivedDate','Ngày nhập',item?.received_date??nowDate(),{type:'date',required:true})+
+    formField('note','Ghi chú',item?.note??'',{type:'textarea',wide:true});
+  openDialog(item?'Chỉnh sửa phiếu nhập':'Lập phiếu nhập',item?.code??'',
+    `<div class="form-grid">${fields}</div><div class="quote-lines" id="receipt-lines">${(item?.lines??[{}]).map(receiptLine).join('')}</div>
+    <div class="quote-footer">${button('Thêm dòng sản phẩm','receipt-add')}<span>Ước tính giá trị nhập <strong id="receipt-calculation">${showMoney(0)}</strong></span></div>`,
+    form=>{
+      const data=formObject(form);
+      const lines=[...form.querySelectorAll('.receipt-line')].map(row=>Object.fromEntries([...row.querySelectorAll('[name]')].map(field=>[field.name,field.value])));
+      return save('/api/warehouse/receipts/save',{...data,lines,code:item?.code??'',revision:item?.revision??'',create:!item},
+        item?'Đã lưu phiếu nhập.':'Đã lập phiếu nhập.');
+    },'Lưu phiếu nhập',true);
+}
+function receiptConfirmDialog(code) {
+  const item=byId(state.data.goodsReceipts,'code',code);
+  if (!item) return;
+  openDialog('Xác nhận nhập kho',code,
+    `<p>Nhập số lượng thực nhận cho từng dòng. Tồn kho sẽ tăng đúng theo số lượng thực nhận khi xác nhận.</p>
+    <div class="form-grid">${item.lines.map((line,index)=>`<input type="hidden" name="sku-${index}" value="${html(line.sku)}">`+
+      formField('qty-'+index,line.sku+' · '+productName(line.sku)+' (dự kiến '+nf.format(line.qty_expected)+')',line.qty_expected,
+        {type:'number',min:0,max:100000,required:true})).join('')}</div>`,
+    form=>{
+      const data=formObject(form);
+      const lines=item.lines.map((line,index)=>({sku:data['sku-'+index],qty:data['qty-'+index]}));
+      return save('/api/warehouse/receipts/confirm',{code,revision:item.revision,lines},'Đã xác nhận nhập kho.');
+    },'Xác nhận nhập kho');
+}
+function receiptCancelDialog(code) {
+  const item=byId(state.data.goodsReceipts,'code',code);
+  if (!item) return;
+  openDialog('Hủy phiếu nhập',code,
+    `<p>Phiếu nhập ở trạng thái Nháp sẽ chuyển sang Đã hủy và không ảnh hưởng tồn kho.</p>
+    <div class="form-grid">${formField('reason','Lý do hủy (tùy chọn)','',{type:'textarea',wide:true})}</div>`,
+    form=>save('/api/warehouse/receipts/cancel',{code,revision:item.revision,reason:formValue(form,'reason')},'Đã hủy phiếu nhập.'),'Xác nhận hủy phiếu');
+}
+async function receiptPdf(code) {
+  const item=byId(state.data.goodsReceipts,'code',code);
+  if (!item) return;
+  return exportReport('pdf',{
+    title:'Phiếu nhập '+code,key:code,filename:'phieu-nhap-'+code,
+    caption:supplierName(item.supplier)+' · '+warehouseName(item.warehouse)+' · Ngày nhập '+dateLabel(item.received_date)+' · '+uiDocStatuses[item.status],
+    table:[['SKU','Sản phẩm','SL dự kiến','SL thực nhận','Đơn giá nhập (VND)'],
+      ...item.lines.map(line=>[line.sku,productName(line.sku),line.qty_expected,line.qty_received,line.unit_cost??'—'])],
+    footer:item.note?('Ghi chú: '+item.note):''
+  });
+}
+
+function issuableOrders() {
+  return state.data.salesOrders.filter(order=>order.revision&&['confirmed','processing','partially_delivered'].includes(order.status));
+}
+function orderIssuedBySku(orderCode) {
+  const map=new Map();
+  for (const issue of state.data.goodsIssues??[]) {
+    if (issue.order_code!==orderCode||issue.status!=='confirmed'||issue.reversed_at) continue;
+    for (const line of issue.lines) map.set(line.sku,(map.get(line.sku)??0)+line.qty);
+  }
+  return map;
+}
+function issueOrderReference(orderCode) {
+  if (!orderCode) return '';
+  const order=byId(state.data.salesOrders,'code',orderCode);
+  if (!order) return '';
+  const issued=orderIssuedBySku(orderCode);
+  return `<section class="dialog-subsection"><h3>Số lượng theo đơn hàng ${html(orderCode)}</h3>
+    ${gridTable(['SKU','Sản phẩm',['Số lượng đặt',true],['Đã xuất',true],['Còn phải xuất',true]],
+      order.lines.map(line=>{
+        const sent=issued.get(line.sku)??0;
+        return [cell(line.sku),cell(line.name),numberCell(line.qty),numberCell(sent),numberCell(Math.max(0,line.qty-sent))];
+      }))}</section>`;
+}
+function issueStatusLabel(item) { return item.reversed_at?'Đã đảo kho':uiDocStatuses[item.status]; }
+function issueStatusTone(item) { return item.reversed_at||item.status==='canceled'?'muted':item.status==='draft'?'warn':''; }
+function renderWarehouseIssues() {
+  const f=screen('warehouseIssues');
+  const items=(state.data.goodsIssues??[]).filter(item=>textMatch(f.term,item.code,item.order_code,warehouseName(item.warehouse))&&
+    (!f.status||item.status===f.status)&&(!f.start||item.issued_date>=f.start)&&(!f.end||item.issued_date<=f.end))
+    .sort((a,b)=>b.issued_date.localeCompare(a.issued_date)||b.code.localeCompare(a.code));
+  const toolbar=inlineSearch('warehouseIssues',f.term,'Tìm mã phiếu hoặc mã đơn hàng')+
+    inlineFilter('warehouseIssues','status','Trạng thái',[['','Tất cả'],...Object.entries(uiDocStatuses)],f.status)+
+    filterDate('warehouseIssues','start','Từ ngày',f.start)+filterDate('warehouseIssues','end','Đến ngày',f.end);
+  return tableSection('Phiếu xuất kho',items.length+' phiếu',
+    ['Mã phiếu','Kho','Đơn hàng liên quan','Ngày xuất','Trạng thái',['Số dòng',true],'Thao tác'],
+    items.map(item=>[td(linkButton(item.code,'issue-detail',item.code)),cell(warehouseName(item.warehouse)),
+      item.order_code?td(linkButton(item.order_code,'sales-order-detail',item.order_code)):cell('—'),cell(dateLabel(item.issued_date)),
+      td(statusBadge(issueStatusLabel(item),issueStatusTone(item))),numberCell(item.lines.length),
+      actionCell(isWarehouseOps()&&item.status==='draft'&&button('Sửa','issue-edit',item.code),
+        isWarehouseOps()&&item.status==='draft'&&button('Xác nhận','issue-confirm',item.code),
+        isWarehouseOps()&&item.status==='draft'&&button('Hủy','issue-cancel',item.code),
+        isWarehouseOps()&&item.status==='confirmed'&&!item.reversed_at&&button('Đảo kho','issue-reverse',item.code),
+        button('Tải PDF','issue-pdf',item.code))
+    ]),toolbar,'warehouseIssues',10,isWarehouseOps()?button('Lập phiếu xuất','issue-new','',true):'');
+}
+function issueDetail(code) {
+  const item=byId(state.data.goodsIssues,'code',code);
+  if (!item) return;
+  openDialog('Phiếu xuất '+code,item.order_code?('Đơn hàng '+item.order_code):'Xuất kho không gắn đơn hàng',
+    detailFields([['Kho',warehouseName(item.warehouse)],['Đơn hàng liên quan',item.order_code||'—'],['Ngày xuất',dateLabel(item.issued_date)],
+      ['Người lập',item.creator],['Trạng thái',issueStatusLabel(item)],['Người xác nhận',item.confirmed_by||'—'],
+      ['Thời điểm xác nhận',item.confirmed_at?fullTimestamp(item.confirmed_at):'—'],['Người đảo kho',item.reversed_by||'—'],
+      ['Thời điểm đảo kho',item.reversed_at?fullTimestamp(item.reversed_at):'—'],['Ghi chú',item.note||'—']])+
+    gridTable(['SKU','Sản phẩm',['Số lượng',true]],item.lines.map(line=>[cell(line.sku),cell(productName(line.sku)),numberCell(line.qty)]))+
+    `<div class="row-actions">
+    ${isWarehouseOps()&&item.status==='draft'?button('Sửa','issue-edit',code,true):''}
+    ${isWarehouseOps()&&item.status==='draft'?button('Xác nhận','issue-confirm',code):''}
+    ${isWarehouseOps()&&item.status==='draft'?button('Hủy','issue-cancel',code):''}
+    ${isWarehouseOps()&&item.status==='confirmed'&&!item.reversed_at?button('Đảo kho','issue-reverse',code):''}
+    ${button('Tải PDF','issue-pdf',code)}</div>`,null,undefined,true);
+}
+function issueLine(item={}) {
+  const options=[['','Chọn sản phẩm'],...state.data.products.filter(p=>(p.enabled&&p.groupEnabled)||p.code===item.sku).map(p=>[p.code,p.code+' · '+p.name])];
+  return `<div class="line-row issue-line">
+    ${formField('sku','Sản phẩm',item.sku??'',{list:options,required:true})}
+    ${formField('qty','Số lượng',item.qty??1,{type:'number',min:1,max:100000,required:true})}
+    <button type="button" class="btn quiet quote-remove" data-business="issue-line-remove" aria-label="Bỏ dòng sản phẩm">${icon('close')}</button>
+  </div>`;
+}
+function issueEditor(code) {
+  const item=code?byId(state.data.goodsIssues,'code',code):null;
+  if (code && !item) return;
+  const orders=issuableOrders();
+  const fields=formField('warehouse','Kho xuất',item?.warehouse??state.data.warehouses[0]?.code??'',
+      {list:state.data.warehouses.map(w=>[w.code,w.name]),required:true})+
+    formField('orderCode','Đơn hàng liên quan (tùy chọn)',item?.order_code??'',
+      {list:[['','Không gắn đơn hàng'],...orders.map(o=>[o.code,o.code+' · '+customerName(o.customer)])]})+
+    formField('issuedDate','Ngày xuất',item?.issued_date??nowDate(),{type:'date',required:true})+
+    formField('note','Ghi chú',item?.note??'',{type:'textarea',wide:true});
+  openDialog(item?'Chỉnh sửa phiếu xuất':'Lập phiếu xuất',item?.code??'',
+    `<div class="form-grid">${fields}</div><div id="issue-order-reference">${issueOrderReference(item?.order_code??'')}</div>
+    <div class="quote-lines" id="issue-lines">${(item?.lines??[{}]).map(issueLine).join('')}</div>
+    <div class="quote-footer">${button('Thêm dòng sản phẩm','issue-add')}<span>Kiểm tra số lượng còn phải xuất ở bảng phía trên trước khi nhập.</span></div>`,
+    form=>{
+      const data=formObject(form);
+      const lines=[...form.querySelectorAll('.issue-line')].map(row=>Object.fromEntries([...row.querySelectorAll('[name]')].map(field=>[field.name,field.value])));
+      return save('/api/warehouse/issues/save',{...data,lines,code:item?.code??'',revision:item?.revision??'',create:!item},
+        item?'Đã lưu phiếu xuất.':'Đã lập phiếu xuất.');
+    },'Lưu phiếu xuất',true);
+}
+function issueConfirmDialog(code) {
+  const item=byId(state.data.goodsIssues,'code',code);
+  if (!item) return;
+  openDialog('Xác nhận xuất kho',code,
+    `<p>Hệ thống sẽ kiểm tra lại tồn khả dụng và số lượng còn phải xuất của đơn hàng trước khi xác nhận. Tồn kho sẽ giảm đúng theo các dòng của phiếu.</p>`,
+    ()=>save('/api/warehouse/issues/confirm',{code,revision:item.revision},'Đã xác nhận xuất kho.'),'Xác nhận xuất kho');
+}
+function issueCancelDialog(code) {
+  const item=byId(state.data.goodsIssues,'code',code);
+  if (!item) return;
+  const reversing=item.status==='confirmed';
+  openDialog(reversing?'Đảo kho phiếu xuất':'Hủy phiếu xuất',code,
+    `<p>${reversing?'Phiếu xuất đã xác nhận sẽ được đảo kho: tồn kho được hoàn lại và trạng thái đơn hàng liên quan sẽ được cập nhật lại. Lịch sử phiếu vẫn được lưu lại.':
+      'Phiếu xuất ở trạng thái Nháp sẽ chuyển sang Đã hủy và không ảnh hưởng tồn kho.'}</p>
+    <div class="form-grid">${formField('reason','Lý do (tùy chọn)','',{type:'textarea',wide:true})}</div>`,
+    form=>save('/api/warehouse/issues/cancel',{code,revision:item.revision,reason:formValue(form,'reason')},
+      reversing?'Đã đảo kho phiếu xuất.':'Đã hủy phiếu xuất.'),reversing?'Xác nhận đảo kho':'Xác nhận hủy phiếu');
+}
+async function issuePdf(code) {
+  const item=byId(state.data.goodsIssues,'code',code);
+  if (!item) return;
+  return exportReport('pdf',{
+    title:'Phiếu xuất '+code,key:code,filename:'phieu-xuat-'+code,
+    caption:warehouseName(item.warehouse)+(item.order_code?' · Đơn hàng '+item.order_code:'')+' · Ngày xuất '+dateLabel(item.issued_date)+' · '+issueStatusLabel(item),
+    table:[['SKU','Sản phẩm','Số lượng'],...item.lines.map(line=>[line.sku,productName(line.sku),line.qty])],
+    footer:item.note?('Ghi chú: '+item.note):''
+  });
+}
+
+function renderWarehouseStocktaking() {
+  const f=screen('warehouseStocktaking');
+  const items=(state.data.stocktakings??[]).filter(item=>textMatch(f.term,item.code,warehouseName(item.warehouse))&&
+    (!f.status||item.status===f.status)&&(!f.start||item.taken_date>=f.start)&&(!f.end||item.taken_date<=f.end))
+    .sort((a,b)=>b.taken_date.localeCompare(a.taken_date)||b.code.localeCompare(a.code));
+  const toolbar=inlineSearch('warehouseStocktaking',f.term,'Tìm mã phiếu hoặc kho')+
+    inlineFilter('warehouseStocktaking','status','Trạng thái',[['','Tất cả'],...Object.entries(uiDocStatuses)],f.status)+
+    filterDate('warehouseStocktaking','start','Từ ngày',f.start)+filterDate('warehouseStocktaking','end','Đến ngày',f.end);
+  return tableSection('Kiểm kê kho',items.length+' phiếu',
+    ['Mã phiếu','Kho','Ngày kiểm kê','Trạng thái',['Số SKU',true],'Thao tác'],
+    items.map(item=>[td(linkButton(item.code,'stocktaking-detail',item.code)),cell(warehouseName(item.warehouse)),cell(dateLabel(item.taken_date)),
+      td(statusBadge(uiDocStatuses[item.status],docStatusTone(item))),numberCell(item.lines.length),
+      actionCell(isWarehouseOps()&&item.status==='draft'&&button('Sửa','stocktaking-edit',item.code),
+        isWarehouseOps()&&item.status==='draft'&&button('Xác nhận','stocktaking-confirm',item.code),
+        isWarehouseOps()&&item.status==='draft'&&button('Hủy','stocktaking-cancel',item.code))
+    ]),toolbar,'warehouseStocktaking',10,isWarehouseOps()?button('Lập phiếu kiểm kê','stocktaking-new','',true):'');
+}
+function stocktakingDetail(code) {
+  const item=byId(state.data.stocktakings,'code',code);
+  if (!item) return;
+  openDialog('Phiếu kiểm kê '+code,warehouseName(item.warehouse),
+    detailFields([['Kho',warehouseName(item.warehouse)],['Ngày kiểm kê',dateLabel(item.taken_date)],['Người lập',item.creator],
+      ['Trạng thái',uiDocStatuses[item.status]],['Người xác nhận',item.confirmed_by||'—'],
+      ['Thời điểm xác nhận',item.confirmed_at?fullTimestamp(item.confirmed_at):'—'],['Ghi chú',item.note||'—']])+
+    gridTable(['SKU','Sản phẩm',['Tồn hệ thống',true],['Tồn thực tế',true],['Chênh lệch',true],'Nguyên nhân'],
+      item.lines.map(line=>{
+        const diff=line.actual_qty-line.system_qty;
+        return [cell(line.sku),cell(productName(line.sku)),numberCell(line.system_qty),numberCell(line.actual_qty),
+          td((diff>0?'+':'')+nf.format(diff),'num'),cell(line.reason||'—')];
+      }))+
+    `<div class="row-actions">
+    ${isWarehouseOps()&&item.status==='draft'?button('Sửa','stocktaking-edit',code,true):''}
+    ${isWarehouseOps()&&item.status==='draft'?button('Xác nhận','stocktaking-confirm',code):''}
+    ${isWarehouseOps()&&item.status==='draft'?button('Hủy','stocktaking-cancel',code):''}
+    </div>`,null,undefined,true);
+}
+function stocktakingLine(item={}) {
+  const options=[['','Chọn sản phẩm'],...state.data.products.filter(p=>(p.enabled&&p.groupEnabled)||p.code===item.sku).map(p=>[p.code,p.code+' · '+p.name])];
+  return `<div class="line-row stocktaking-line">
+    ${formField('sku','Sản phẩm',item.sku??'',{list:options,required:true})}
+    ${formField('actualQty','Tồn thực tế đếm được',item.actual_qty??0,{type:'number',min:0,max:10000000,required:true})}
+    ${formField('reason','Nguyên nhân chênh lệch (nếu có)',item.reason??'')}
+    <button type="button" class="btn quiet quote-remove" data-business="stocktaking-line-remove" aria-label="Bỏ dòng sản phẩm">${icon('close')}</button>
+  </div>`;
+}
+function stocktakingEditor(code) {
+  const item=code?byId(state.data.stocktakings,'code',code):null;
+  if (code && !item) return;
+  const fields=formField('warehouse','Kho kiểm kê',item?.warehouse??state.data.warehouses[0]?.code??'',
+      {list:state.data.warehouses.map(w=>[w.code,w.name]),required:true})+
+    formField('takenDate','Ngày kiểm kê',item?.taken_date??nowDate(),{type:'date',required:true})+
+    formField('note','Ghi chú',item?.note??'',{type:'textarea',wide:true});
+  openDialog(item?'Chỉnh sửa phiếu kiểm kê':'Lập phiếu kiểm kê',item?.code??'',
+    `<div class="form-grid">${fields}</div><div class="quote-lines" id="stocktaking-lines">${(item?.lines??[{}]).map(stocktakingLine).join('')}</div>
+    <div class="quote-footer">${button('Thêm dòng sản phẩm','stocktaking-add')}<span>Tồn hệ thống được ghi nhận tự động tại thời điểm lưu phiếu.</span></div>`,
+    form=>{
+      const data=formObject(form);
+      const lines=[...form.querySelectorAll('.stocktaking-line')].map(row=>Object.fromEntries([...row.querySelectorAll('[name]')].map(field=>[field.name,field.value])));
+      return save('/api/warehouse/stocktakings/save',{...data,lines,code:item?.code??'',revision:item?.revision??'',create:!item},
+        item?'Đã lưu phiếu kiểm kê.':'Đã lập phiếu kiểm kê.');
+    },'Lưu phiếu kiểm kê',true);
+}
+function stocktakingConfirmDialog(code) {
+  const item=byId(state.data.stocktakings,'code',code);
+  if (!item) return;
+  openDialog('Xác nhận kiểm kê',code,
+    `<p>Hệ thống sẽ tạo giao dịch điều chỉnh tồn kho cho các dòng có chênh lệch. Thao tác này không thể hoàn tác.</p>`,
+    ()=>save('/api/warehouse/stocktakings/confirm',{code,revision:item.revision},'Đã xác nhận kiểm kê.'),'Xác nhận kiểm kê');
+}
+function stocktakingCancelDialog(code) {
+  const item=byId(state.data.stocktakings,'code',code);
+  if (!item) return;
+  openDialog('Hủy phiếu kiểm kê',code,
+    `<p>Phiếu kiểm kê ở trạng thái Nháp sẽ chuyển sang Đã hủy.</p>
+    <div class="form-grid">${formField('reason','Lý do hủy (tùy chọn)','',{type:'textarea',wide:true})}</div>`,
+    form=>save('/api/warehouse/stocktakings/cancel',{code,revision:item.revision,reason:formValue(form,'reason')},'Đã hủy phiếu kiểm kê.'),'Xác nhận hủy phiếu');
+}
+
+function renderWarehouseStock() {
+  const f=screen('warehouseStock');
+  if (!state.data.profile.canWarehouseFull) {
+    const items=(state.data.stock??[]).filter(item=>textMatch(f.term,item.sku,item.name));
+    return tableSection('Tồn kho khả dụng',items.length+' sản phẩm',
+      ['SKU','Sản phẩm',['Tồn khả dụng',true],'Trạng thái'],
+      items.map(item=>[cell(item.sku),cell(item.name),numberCell(item.available),td(statusBadge(uiStockStatuses[item.status],stockStatusTone(item.status)))]),
+      inlineSearch('warehouseStock',f.term,'Tìm SKU hoặc tên sản phẩm'),'warehouseStock',14);
+  }
+  const items=(state.data.stock??[]).filter(item=>textMatch(f.term,item.sku,item.name)&&(!f.warehouse||item.warehouse===f.warehouse)&&
+    (!f.category||item.category===f.category)&&(!f.status||item.status===f.status));
+  const toolbar=inlineSearch('warehouseStock',f.term,'Tìm SKU hoặc tên sản phẩm')+
+    inlineFilter('warehouseStock','warehouse','Kho',[['','Tất cả'],...state.data.warehouses.map(w=>[w.code,w.name])],f.warehouse)+
+    inlineFilter('warehouseStock','category','Nhóm sản phẩm',[['','Tất cả'],...state.data.categories.map(c=>[c,c])],f.category)+
+    inlineFilter('warehouseStock','status','Trạng thái',[['','Tất cả'],...Object.entries(uiStockStatuses)],f.status);
+  return tableSection('Tồn kho theo sản phẩm',items.length+' dòng',
+    ['Kho','SKU','Sản phẩm','Nhóm',['Tồn đầu kỳ',true],['Tổng nhập',true],['Tổng xuất',true],['Tồn thực tế',true],['Đang giữ',true],
+      ['Tồn khả dụng',true],['Mức tối thiểu',true],'Trạng thái','Thao tác'],
+    items.map(item=>[cell(item.warehouseName),td(linkButton(item.sku,'stock-detail',item.warehouse+'|'+item.sku)),cell(item.name),cell(item.category),
+      numberCell(item.openingQty),numberCell(item.totalIn),numberCell(item.totalOut),numberCell(item.actualQty),numberCell(item.held),
+      numberCell(item.available),numberCell(item.minQty),td(statusBadge(uiStockStatuses[item.status],stockStatusTone(item.status))),
+      actionCell(isWarehouseOps()&&button('Mức tối thiểu','stock-min-level',item.warehouse+'|'+item.sku))
+    ]),toolbar,'warehouseStock',14,isWarehouseOps()?button('Nhập tồn đầu kỳ','opening-balance-new','',true):'');
+}
+function stockDetail(key) {
+  const [warehouse,sku]=key.split('|');
+  const item=(state.data.stock??[]).find(row=>row.warehouse===warehouse&&row.sku===sku);
+  if (!item||!item.category) return;
+  const movements=(state.data.stockMovements??[]).filter(m=>m.warehouse===warehouse&&m.sku===sku).slice(0,50);
+  openDialog(item.name,item.sku+' · '+item.warehouseName,
+    detailFields([['Nhóm sản phẩm',item.category],['Đơn vị tính',item.unit],['Tồn đầu kỳ',nf.format(item.openingQty)],
+      ['Tổng nhập',nf.format(item.totalIn)],['Tổng xuất',nf.format(item.totalOut)],['Tồn thực tế',nf.format(item.actualQty)],
+      ['Đang giữ',nf.format(item.held)],['Tồn khả dụng',nf.format(item.available)],
+      ['Mức tồn tối thiểu',item.minQty?nf.format(item.minQty):'Chưa thiết lập'],['Số ngày coi là tồn lâu',nf.format(item.staleDays)],
+      ['Lần xuất gần nhất',item.lastOutAt?dateLabel(item.lastOutAt.slice(0,10)):'Chưa từng xuất'],
+      ['Giá vốn bình quân',item.avgCost!=null?showMoney(item.avgCost):'Chưa đủ dữ liệu'],
+      ['Giá trị tồn',item.value!=null?showMoney(item.value):'Chưa đủ dữ liệu'],['Trạng thái',uiStockStatuses[item.status]]])+
+    `<section class="dialog-subsection"><h3>Lịch sử biến động gần đây</h3>
+      ${movements.length?gridTable(['Thời gian','Loại','Chiều',['Số lượng',true],'Người thực hiện'],
+        movements.map(m=>[cell(fullTimestamp(m.at)),cell(uiMovementReasons[m.reason]??m.reason),cell(m.direction==='in'?'Nhập':'Xuất'),numberCell(m.qty),cell(m.actor)])):
+        emptyTable('Chưa có biến động.')}</section>`+
+    (isWarehouseOps()?`<div class="row-actions">${button('Thiết lập mức tối thiểu','stock-min-level',key,true)}</div>`:''),
+    null,undefined,true);
+}
+function stockMinLevelDialog(key) {
+  const [warehouse,sku]=key.split('|');
+  const item=(state.data.stock??[]).find(row=>row.warehouse===warehouse&&row.sku===sku);
+  openDialog('Thiết lập mức tồn tối thiểu',sku+' · '+warehouseName(warehouse),
+    `<div class="form-grid">
+      ${formField('minQty','Mức tồn tối thiểu',item?.minQty??0,{type:'number',min:0,max:10000000,required:true})}
+      ${formField('staleDays','Số ngày coi là tồn lâu',item?.staleDays??90,{type:'number',min:1,max:3650,required:true})}
+    </div>`,
+    form=>save('/api/warehouse/min-levels/save',{warehouse,sku,...formObject(form)},'Đã lưu mức tồn tối thiểu.'),'Lưu thiết lập');
+}
+function openingBalanceLine() {
+  const options=[['','Chọn sản phẩm'],...state.data.products.filter(p=>p.enabled&&p.groupEnabled).map(p=>[p.code,p.code+' · '+p.name])];
+  return `<div class="line-row opening-line">
+    ${formField('sku','Sản phẩm','',{list:options,required:true})}
+    ${formField('qty','Số lượng',1,{type:'number',min:1,max:10000000,required:true})}
+    ${formField('unitCost','Giá vốn (VND, tùy chọn)','',{type:'number',min:0,max:100000000})}
+    <button type="button" class="btn quiet quote-remove" data-business="opening-line-remove" aria-label="Bỏ dòng sản phẩm">${icon('close')}</button>
+  </div>`;
+}
+function openingBalanceDialog() {
+  openDialog('Nhập tồn đầu kỳ','Ghi nhận một lần cho mỗi sản phẩm trong một kho. Dùng Kiểm kê nếu cần điều chỉnh sau này.',
+    `<div class="form-grid">
+      ${formField('warehouse','Kho',state.data.warehouses[0]?.code??'',{list:state.data.warehouses.map(w=>[w.code,w.name]),required:true})}
+      ${formField('asOfDate','Ngày ghi nhận',nowDate(),{type:'date',required:true})}
+    </div>
+    <div class="quote-lines" id="opening-lines">${openingBalanceLine()}</div>
+    <div class="quote-footer">${button('Thêm dòng sản phẩm','opening-add')}<span></span></div>`,
+    form=>{
+      const data=formObject(form);
+      const lines=[...form.querySelectorAll('.opening-line')].map(row=>Object.fromEntries([...row.querySelectorAll('[name]')].map(field=>[field.name,field.value])));
+      return save('/api/warehouse/opening-balance/save',{...data,lines},'Đã ghi nhận tồn đầu kỳ.');
+    },'Ghi nhận tồn đầu kỳ',true);
+}
+
+const warehouseAlertColumns=['Kho','SKU','Sản phẩm',['Tồn thực tế',true],['Mức tối thiểu',true],'Thao tác'];
+const warehouseStaleColumns=['Kho','SKU','Sản phẩm',['Tồn thực tế',true],'Lần xuất gần nhất','Thao tác'];
+function alertRow(item,isStale) {
+  return [cell(item.warehouseName),cell(item.sku),cell(item.name),numberCell(item.actualQty),
+    isStale?cell(item.lastOutAt?dateLabel(item.lastOutAt.slice(0,10)):'Chưa từng xuất'):numberCell(item.minQty),
+    actionCell(isWarehouseOps()&&button('Mức tối thiểu','stock-min-level',item.warehouse+'|'+item.sku),
+      button('Xem chi tiết','stock-detail',item.warehouse+'|'+item.sku))];
+}
+function renderWarehouseAlerts() {
+  const stock=state.data.stock??[];
+  const out=stock.filter(s=>s.status==='out'), low=stock.filter(s=>s.status==='low'), stale=stock.filter(s=>s.status==='stale');
+  return metricStrip([['Hết hàng',nf.format(out.length)],['Dưới mức tối thiểu',nf.format(low.length)],['Tồn lâu',nf.format(stale.length)]])+
+    tableSection('Sản phẩm hết hàng',out.length+' sản phẩm',warehouseAlertColumns,out.map(item=>alertRow(item,false)),'','',8)+
+    tableSection('Sản phẩm dưới mức tồn tối thiểu',low.length+' sản phẩm',warehouseAlertColumns,low.map(item=>alertRow(item,false)),'','',8)+
+    tableSection('Sản phẩm tồn lâu, chưa phát sinh xuất kho',stale.length+' sản phẩm',warehouseStaleColumns,stale.map(item=>alertRow(item,true)),'','',8);
+}
+
+function warehouseDashboardFilters() {
+  const f=screen('warehouseDashboard');
+  if (!f.start) { f.start=nowDate().slice(0,8)+'01'; f.end=nowDate(); }
+  return f;
+}
+function renderWarehouseDashboard() {
+  const f=warehouseDashboardFilters();
+  const stock=state.data.stock??[];
+  const totalSkus=new Set(stock.map(s=>s.sku)).size;
+  const totalQty=stock.reduce((sum,s)=>sum+s.actualQty,0);
+  const totalValue=stock.reduce((sum,s)=>sum+(s.value??0),0);
+  const hasAnyValue=stock.some(s=>s.value!=null);
+  const outCount=stock.filter(s=>s.status==='out').length;
+  const lowCount=stock.filter(s=>s.status==='low').length;
+  const staleCount=stock.filter(s=>s.status==='stale').length;
+  const receipts=(state.data.goodsReceipts??[]).filter(r=>r.status==='confirmed'&&r.received_date>=f.start&&r.received_date<=f.end);
+  const issues=(state.data.goodsIssues??[]).filter(item=>item.status==='confirmed'&&item.issued_date>=f.start&&item.issued_date<=f.end);
+  const movements=(state.data.stockMovements??[]).filter(m=>m.at.slice(0,10)>=f.start&&m.at.slice(0,10)<=f.end&&m.reason!=='opening_balance');
+  const byMonthIn=new Map(), byMonthOut=new Map();
+  for (const m of movements) {
+    const map=m.direction==='in'?byMonthIn:byMonthOut;
+    const key=m.at.slice(0,7);
+    map.set(key,(map.get(key)??0)+m.qty);
+  }
+  const months=[...new Set([...byMonthIn.keys(),...byMonthOut.keys()])].sort();
+  const byGroup=new Map();
+  for (const s of stock) byGroup.set(s.category,(byGroup.get(s.category)??0)+s.actualQty);
+  const topStock=[...stock].sort((a,b)=>b.actualQty-a.actualQty).slice(0,10);
+  const topOut=[...stock].filter(s=>s.totalOut>0).sort((a,b)=>b.totalOut-a.totalOut).slice(0,10);
+  const toolbar=`<section class="panel report-toolbar"><div><strong>Khoảng thời gian xem số phiếu và biểu đồ nhập – xuất</strong></div>
+    <div class="row-actions">${filterDate('warehouseDashboard','start','Từ ngày',f.start)}${filterDate('warehouseDashboard','end','Đến ngày',f.end)}</div></section>`;
+  return toolbar+`<div class="kpi-grid" aria-label="Các chỉ số kho">
+    ${kpiCard('Tổng SKU đang quản lý','box',nf.format(totalSkus),'','Số SKU có hoạt động nhập, xuất hoặc tồn đầu kỳ')}
+    ${kpiCard('Tổng tồn thực tế','box',nf.format(totalQty),'','Tổng số lượng tồn tại tất cả các kho')}
+    ${kpiCard('Tổng giá trị tồn kho','money',hasAnyValue?showMoney(totalValue):'—','',hasAnyValue?'Chỉ tính các SKU có dữ liệu giá vốn':'Chưa có dữ liệu giá vốn')}
+    ${kpiCard('SKU sắp hết hàng','box',nf.format(outCount),'','Tồn thực tế bằng 0')}
+    ${kpiCard('SKU dưới mức tối thiểu','box',nf.format(lowCount),'','Dưới mức tồn tối thiểu đã thiết lập')}
+    ${kpiCard('SKU tồn lâu','box',nf.format(staleCount),'','Không phát sinh xuất kho trong ngưỡng đã thiết lập')}
+    ${kpiCard('Phiếu nhập trong kỳ','box',nf.format(receipts.length),'','Phiếu đã xác nhận trong khoảng thời gian chọn')}
+    ${kpiCard('Phiếu xuất trong kỳ','box',nf.format(issues.length),'','Phiếu đã xác nhận trong khoảng thời gian chọn')}
+  </div>`+
+  barList('Nhập kho theo tháng','Số lượng nhập đã xác nhận',months.map(m=>({label:monthCaption(m),value:byMonthIn.get(m)??0})))+
+  barList('Xuất kho theo tháng','Số lượng xuất đã xác nhận',months.map(m=>({label:monthCaption(m),value:byMonthOut.get(m)??0})))+
+  barList('Cơ cấu tồn kho theo nhóm sản phẩm','Theo số lượng tồn thực tế',[...byGroup].sort((a,b)=>b[1]-a[1]).map(([name,qty])=>({label:name,value:qty})))+
+  barList('Top 10 sản phẩm tồn cao','Theo tồn thực tế',topStock.map(s=>({label:s.sku+' · '+s.name,value:s.actualQty})))+
+  barList('Top 10 sản phẩm xuất nhiều','Theo tổng số lượng đã xuất',topOut.map(s=>({label:s.sku+' · '+s.name,value:s.totalOut})));
+}
+
+const warehouseReportTypes=[
+  ['nxt','Nhập – Xuất – Tồn theo SKU'],['group','Tồn kho theo nhóm sản phẩm'],['stale','Hàng tồn lâu'],
+  ['topin','Sản phẩm nhập nhiều'],['topout','Sản phẩm xuất nhiều'],['movements','Lịch sử biến động kho']
+];
+function warehouseReportData() {
+  const key=screen('warehouseReports').type??'nxt';
+  const stock=state.data.stock??[];
+  let table=[];
+  if (key==='nxt') table=[['Kho','SKU','Sản phẩm','Tồn đầu kỳ','Tổng nhập','Tổng xuất','Tồn thực tế','Đang giữ','Tồn khả dụng'],
+    ...stock.map(r=>[r.warehouseName,r.sku,r.name,r.openingQty,r.totalIn,r.totalOut,r.actualQty,r.held,r.available])];
+  if (key==='group') {
+    const byGroup=new Map();
+    for (const r of stock) {
+      const g=byGroup.get(r.category)??{qty:0,value:0,hasValue:false};
+      g.qty+=r.actualQty;
+      if (r.value!=null) { g.value+=r.value; g.hasValue=true; }
+      byGroup.set(r.category,g);
+    }
+    table=[['Nhóm sản phẩm','Tổng tồn thực tế','Giá trị tồn (VND)'],...[...byGroup].map(([name,g])=>[name,g.qty,g.hasValue?g.value:'—'])];
+  }
+  if (key==='stale') table=[['Kho','SKU','Sản phẩm','Tồn thực tế','Lần xuất gần nhất','Ngưỡng tồn lâu (ngày)'],
+    ...stock.filter(r=>r.status==='stale').map(r=>[r.warehouseName,r.sku,r.name,r.actualQty,r.lastOutAt?dateLabel(r.lastOutAt.slice(0,10)):'Chưa từng xuất',r.staleDays])];
+  if (key==='topin') table=[['Kho','SKU','Sản phẩm','Tổng nhập'],...[...stock].sort((a,b)=>b.totalIn-a.totalIn).slice(0,10).map(r=>[r.warehouseName,r.sku,r.name,r.totalIn])];
+  if (key==='topout') table=[['Kho','SKU','Sản phẩm','Tổng xuất'],...[...stock].sort((a,b)=>b.totalOut-a.totalOut).slice(0,10).map(r=>[r.warehouseName,r.sku,r.name,r.totalOut])];
+  if (key==='movements') table=[['Thời gian','Kho','SKU','Loại','Chiều','Số lượng','Người thực hiện'],
+    ...(state.data.stockMovements??[]).map(m=>[fullTimestamp(m.at),m.warehouse,m.sku,uiMovementReasons[m.reason]??m.reason,m.direction==='in'?'Nhập':'Xuất',m.qty,m.actor])];
+  return {key,title:warehouseReportTypes.find(([code])=>code===key)[1],table,caption:'Dữ liệu kho hiện tại'};
+}
+function renderWarehouseReports() {
+  const data=warehouseReportData();
+  const f=screen('warehouseReports');
+  const toolbar=`<section class="panel report-toolbar"><div><strong>Loại báo cáo</strong>
+    <p class="panel-caption">Dữ liệu xuất theo loại báo cáo đã chọn.</p></div>
+    <div class="row-actions">${inlineFilter('warehouseReports','type','Báo cáo',warehouseReportTypes,data.key)}
+    ${inlineFilter('warehouseReports','format','Định dạng',[['xlsx','Excel (.xlsx)'],['pdf','PDF (.pdf)'],['csv','CSV (.csv)']],f.format??'xlsx')}
+    ${button('Tải báo cáo','warehouse-report-export','',true)}</div></section>`;
+  return toolbar+tableSection(data.title,data.caption,data.table[0],
+    data.table.slice(1).map(row=>row.map(value=>typeof value==='number'?numberCell(value):cell(value))),'','warehouse-report-preview',14);
 }
 
 function financeOrders() {
@@ -1659,6 +2195,9 @@ const businessViews={
   customers:()=>renderCustomers(),assignment:()=>renderCustomers(true),
   products:()=>renderProducts(),groups:()=>renderProducts('groups'),prices:()=>renderProducts('prices'),productLines:()=>renderProducts('lines'),
   quotes:renderQuotes,requests:renderRequests,salesOrders:renderSalesOrders,finance:renderFinance,accounts:renderAccounts,config:renderConfig,audit:renderAudit,
+  warehouseDashboard:renderWarehouseDashboard,warehouseReceipts:renderWarehouseReceipts,warehouseIssues:renderWarehouseIssues,
+  warehouseStock:renderWarehouseStock,warehouseStocktaking:renderWarehouseStocktaking,warehouseAlerts:renderWarehouseAlerts,
+  warehouseReports:renderWarehouseReports,suppliers:renderSuppliers,
   analytics:renderAnalytics,behavior:renderBehavior,reports:renderReports,productAnalytics:renderProductAnalytics,
   customerAnalytics:renderCustomerAnalytics,churnRisk:renderChurnRisk
 };
@@ -1720,6 +2259,69 @@ document.addEventListener('click',event=>{
       choice.closest('.order-line').remove();
       updateSalesOrderTotal(form);
     },
+    'supplier-edit':()=>supplierDialog(key),'supplier-new':()=>supplierDialog(''),
+
+    'receipt-detail':()=>receiptDetail(key),'receipt-edit':()=>receiptEditor(key),'receipt-new':()=>receiptEditor(''),
+    'receipt-confirm':()=>receiptConfirmDialog(key),'receipt-cancel':()=>receiptCancelDialog(key),
+    'receipt-pdf':()=>receiptPdf(key).catch(error=>notify(error.message)),
+    'receipt-add':()=>{
+      const list=document.getElementById('receipt-lines');
+      if (list.children.length>=40) return;
+      list.insertAdjacentHTML('beforeend',receiptLine());
+      list.lastElementChild.querySelector('select').focus();
+      updateReceiptTotal(list.closest('form'));
+    },
+    'receipt-line-remove':()=>{
+      const form=choice.closest('form');
+      if (form.querySelectorAll('.receipt-line').length<2) return;
+      choice.closest('.receipt-line').remove();
+      updateReceiptTotal(form);
+    },
+
+    'issue-detail':()=>issueDetail(key),'issue-edit':()=>issueEditor(key),'issue-new':()=>issueEditor(''),
+    'issue-confirm':()=>issueConfirmDialog(key),'issue-cancel':()=>issueCancelDialog(key),'issue-reverse':()=>issueCancelDialog(key),
+    'issue-pdf':()=>issuePdf(key).catch(error=>notify(error.message)),
+    'issue-add':()=>{
+      const list=document.getElementById('issue-lines');
+      if (list.children.length>=40) return;
+      list.insertAdjacentHTML('beforeend',issueLine());
+      list.lastElementChild.querySelector('select').focus();
+    },
+    'issue-line-remove':()=>{
+      const form=choice.closest('form');
+      if (form.querySelectorAll('.issue-line').length<2) return;
+      choice.closest('.issue-line').remove();
+    },
+
+    'stocktaking-detail':()=>stocktakingDetail(key),'stocktaking-edit':()=>stocktakingEditor(key),'stocktaking-new':()=>stocktakingEditor(''),
+    'stocktaking-confirm':()=>stocktakingConfirmDialog(key),'stocktaking-cancel':()=>stocktakingCancelDialog(key),
+    'stocktaking-add':()=>{
+      const list=document.getElementById('stocktaking-lines');
+      if (list.children.length>=100) return;
+      list.insertAdjacentHTML('beforeend',stocktakingLine());
+      list.lastElementChild.querySelector('select').focus();
+    },
+    'stocktaking-line-remove':()=>{
+      const form=choice.closest('form');
+      if (form.querySelectorAll('.stocktaking-line').length<2) return;
+      choice.closest('.stocktaking-line').remove();
+    },
+
+    'stock-detail':()=>stockDetail(key),'stock-min-level':()=>stockMinLevelDialog(key),
+    'opening-balance-new':()=>openingBalanceDialog(),
+    'opening-add':()=>{
+      const list=document.getElementById('opening-lines');
+      if (list.children.length>=200) return;
+      list.insertAdjacentHTML('beforeend',openingBalanceLine());
+      list.lastElementChild.querySelector('select').focus();
+    },
+    'opening-line-remove':()=>{
+      const form=choice.closest('form');
+      if (form.querySelectorAll('.opening-line').length<2) return;
+      choice.closest('.opening-line').remove();
+    },
+    'warehouse-report-export':()=>void exportReport(screen('warehouseReports').format??'xlsx',warehouseReportData()).catch(error=>notify(error.message)),
+
     'quote-pdf':()=>quotePdf(key).catch(error=>notify(error.message)),
     'quote-add':()=>{
       const list=document.getElementById('quote-lines');
@@ -1845,16 +2447,27 @@ main.addEventListener('submit',async event=>{
     submit.disabled=false;
   }
 });
+const lineHandlers={
+  'quote-line':{priceAutofill:true,update:updateQuoteTotal},'order-line':{priceAutofill:true,update:updateSalesOrderTotal},
+  'receipt-line':{priceAutofill:false,update:updateReceiptTotal},'issue-line':{priceAutofill:false,update:null},
+  'stocktaking-line':{priceAutofill:false,update:null},'opening-line':{priceAutofill:false,update:null}
+};
+function lineKindOf(row) {
+  return Object.keys(lineHandlers).find(kind=>row.classList.contains(kind)) ?? 'quote-line';
+}
 dialog.addEventListener('change',event=>{
-  const row=event.target.closest('.quote-line');
+  if (event.target.name==='orderCode') {
+    const reference=dialog.querySelector('#issue-order-reference');
+    if (reference) reference.innerHTML=issueOrderReference(event.target.value);
+  }
+  const row=event.target.closest('.quote-line,.line-row');
   if (!row) return;
-  if (event.target.name==='sku') row.querySelector('[name="price"]').value=state.products.get(event.target.value)?.price??'';
-  if (row.classList.contains('order-line')) updateSalesOrderTotal(row.closest('form'));
-  else updateQuoteTotal(row.closest('form'));
+  const handler=lineHandlers[lineKindOf(row)];
+  if (event.target.name==='sku' && handler.priceAutofill) row.querySelector('[name="price"]').value=state.products.get(event.target.value)?.price??'';
+  handler.update?.(row.closest('form'));
 });
 dialog.addEventListener('input',event=>{
-  const row=event.target.closest('.quote-line');
+  const row=event.target.closest('.quote-line,.line-row');
   if (!row||event.target.tagName!=='INPUT') return;
-  if (row.classList.contains('order-line')) updateSalesOrderTotal(row.closest('form'));
-  else updateQuoteTotal(row.closest('form'));
+  lineHandlers[lineKindOf(row)].update?.(row.closest('form'));
 });
