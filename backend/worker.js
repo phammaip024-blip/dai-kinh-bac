@@ -447,7 +447,7 @@ async function api(request, db, url, visitor) {
   if (method==='GET' && route==='/api/rfm/run') return json(await readRfmRun(db,account,await catalog(db),url.searchParams.get('id')));
   if (method==='POST' && [
     '/api/customers/save','/api/customers/assign','/api/products/save','/api/groups/save','/api/prices/save',
-    '/api/quotes/save','/api/payments/save','/api/account/save','/api/rfm/run','/api/rfm/config',
+    '/api/quotes/save','/api/requests/save','/api/payments/save','/api/account/save','/api/rfm/run','/api/rfm/config',
     '/api/orders/delivery','/api/orders/revenue','/api/product-lines/save'
   ].includes(route)) {
     const data=await jsonBody(request);
@@ -464,6 +464,7 @@ async function api(request, db, url, visitor) {
       if (route==='/api/groups/save') await updateGroup(db,account,directory,data);
       if (route==='/api/product-lines/save') await updateProductLine(db,account,directory,data);
       if (route==='/api/quotes/save') await updateQuote(db,account,directory,data);
+      if (route==='/api/requests/save') await updateCustomerRequest(db,account,directory,data);
       if (route==='/api/payments/save') await postPayment(db,account,directory,data);
       if (route==='/api/orders/delivery') await setDeliveryStatus(db,account,directory,data);
       if (route==='/api/orders/revenue') await setRevenueRecorded(db,account,directory,data);

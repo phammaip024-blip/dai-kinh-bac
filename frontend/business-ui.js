@@ -1,13 +1,14 @@
 const uiRoles={admin:'Quản trị viên',manager:'Trưởng phòng kinh doanh',sales:'Nhân viên kinh doanh',accounting:'Kế toán'};
 const uiOrderStatuses={pending:'Mới',confirmed:'Đã xác nhận',completed:'Hoàn thành',canceled:'Đã hủy'};
 const uiQuoteStatuses={draft:'Bản nháp',sent:'Đã gửi',accepted:'Đã chấp nhận',rejected:'Từ chối'};
+const uiRequestStatuses={moi:'Mới',dang_xu_ly:'Đang xử lý',da_bao_gia:'Đã báo giá',hoan_tat:'Hoàn tất',huy:'Đã hủy'};
 const uiPaymentMethods={transfer:'Chuyển khoản',cash:'Tiền mặt',other:'Khác'};
 const uiDebtStatuses={unpaid:'Chưa thanh toán',partial:'Thanh toán một phần',paid:'Đã thanh toán'};
 const uiSections=[
   ['analysis','Phân tích kinh doanh','grid',['overview','analytics','behavior','productAnalytics','customerAnalytics','churnRisk']],
   ['customers','Quản lý khách hàng','users',['customers','assignment']],
   ['products','Sản phẩm và bảng giá','box',['products','productLines','groups','prices']],
-  ['sales','Bán hàng và dữ liệu','orders',['quotes','orders','import','finance']],
+  ['sales','Bán hàng và dữ liệu','orders',['requests','quotes','orders','import','finance']],
   ['insights','Phân khúc và báo cáo','repeat',['rfm','reports']],
   ['admin','Quản trị hệ thống','shield',['accounts','config','audit']]
 ];
@@ -48,6 +49,7 @@ function pageAllowed(page,profile) {
   if (page==='assignment') return profile.role==='manager';
   if (['products','productLines','groups','prices'].includes(page)) return profile.canProducts;
   if (page==='quotes') return profile.canQuotes;
+  if (page==='requests') return profile.canRequests;
   if (page==='finance') return profile.canFinance;
   if (page==='import') return profile.canImport;
   if (['accounts','config','audit'].includes(page)) return profile.role==='admin';
@@ -403,6 +405,52 @@ function productDialog(code,mode) {
   },'Lưu danh mục');
 }
 
+function requestTransitions(current) {
+  return {moi:['moi','dang_xu_ly','huy'],dang_xu_ly:['dang_xu_ly','da_bao_gia','huy'],da_bao_gia:['da_bao_gia','hoan_tat','huy'],hoan_tat:[],huy:[]}[current];
+}
+function renderRequests() {
+  const f=screen('requests');
+  const matched=state.data.requests.filter(item=>textMatch(f.term,item.code,customerName(item.customer),item.product,state.products.get(item.product)?.name)&&
+    (!f.status||item.status===f.status)&&(!f.start||item.received_date>=f.start)&&(!f.end||item.received_date<=f.end))
+    .sort((a,b)=>b.received_date.localeCompare(a.received_date)||b.code.localeCompare(a.code));
+  const toolbar=inlineSearch('requests',f.term,'Tìm mã yêu cầu, khách hàng hoặc sản phẩm')+
+    inlineFilter('requests','status','Trạng thái',[['','Tất cả'],...Object.entries(uiRequestStatuses)],f.status)+
+    filterDate('requests','start','Từ ngày',f.start)+filterDate('requests','end','Đến ngày',f.end);
+  return tableSection('Nhu cầu khách hàng',matched.length+' yêu cầu',
+    ['Mã yêu cầu','Khách hàng','Sản phẩm quan tâm',['Số lượng dự kiến',true],'Ngày tiếp nhận','Phụ trách','Trạng thái','Thao tác'],
+    matched.map(item=>[td(linkButton(item.code,'request-detail',item.code)),cell(customerName(item.customer)),
+      cell(state.products.get(item.product)?.name??item.product),numberCell(item.qty_expected),cell(dateLabel(item.received_date)),
+      cell(state.data.ownerNames[item.assignee]??item.assignee),
+      td(statusBadge(uiRequestStatuses[item.status],item.status==='huy'?'muted':item.status==='moi'?'warn':'')),
+      actionCell(requestTransitions(item.status).length>0&&button('Chỉnh sửa','request-edit',item.code))
+    ]),toolbar,'requests',10,button('Tiếp nhận yêu cầu','request-new','',true));
+}
+function requestDetail(code) {
+  const item=byId(state.data.requests,'code',code);
+  if (!item) return;
+  openDialog('Yêu cầu '+code,customerName(item.customer),
+    detailFields([['Sản phẩm quan tâm',state.products.get(item.product)?.name??item.product],['Số lượng dự kiến',nf.format(item.qty_expected)],
+      ['Ngày tiếp nhận',dateLabel(item.received_date)],['Phụ trách',state.data.ownerNames[item.assignee]??item.assignee],
+      ['Trạng thái',uiRequestStatuses[item.status]],['Ghi chú yêu cầu kỹ thuật',item.note]])+
+    (requestTransitions(item.status).length>0?`<div class="row-actions">${button('Chỉnh sửa','request-edit',code,true)}</div>`:''),
+    null,undefined,true);
+}
+function requestEditor(code) {
+  const item=byId(state.data.requests,'code',code);
+  const options=requestTransitions(item?.status??'moi');
+  const date=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Ho_Chi_Minh'});
+  const fields=formField('customer','Khách hàng',item?.customer??'',{list:[['','Chọn khách hàng'],...state.data.customers.map(c=>[c.code,c.name+' · '+c.code])],required:true})+
+    formField('product','Sản phẩm quan tâm',item?.product??'',{list:[['','Chọn sản phẩm'],...state.data.products.filter(p=>
+      (p.enabled&&p.groupEnabled)||p.code===item?.product).map(p=>[p.code,p.code+' · '+p.name])],required:true})+
+    formField('qtyExpected','Số lượng dự kiến',item?.qty_expected??1,{type:'number',min:1,max:1000000,required:true})+
+    formField('receivedDate','Ngày tiếp nhận',item?.received_date??date,{type:'date',required:true})+
+    (isManager()?formField('assignee','Nhân viên phụ trách',item?.assignee??'',{list:state.data.salespeople.map(p=>[p.username,p.name]),required:true}):'')+
+    formField('status','Trạng thái xử lý',item?.status??'moi',{list:options.map(status=>[status,uiRequestStatuses[status]])})+
+    formField('note','Ghi chú yêu cầu kỹ thuật',item?.note??'',{type:'textarea',wide:true});
+  openDialog(item?'Cập nhật yêu cầu khách hàng':'Tiếp nhận yêu cầu khách hàng',item?.code??'',
+    `<div class="form-grid">${fields}</div>`,
+    form=>save('/api/requests/save',{...formObject(form),code:item?.code??'',revision:item?.revision??'',create:!item},'Đã lưu yêu cầu khách hàng.'),'Lưu yêu cầu');
+}
 function renderQuotes() {
   const f=screen('quotes');
   const matched=state.data.quotes.filter(item=>textMatch(f.term,item.code,customerName(item.customer))&&
@@ -1441,7 +1489,7 @@ const businessViews={
   overview:renderOverview,orders:renderOrders,rfm:renderRfm,import:renderImport,
   customers:()=>renderCustomers(),assignment:()=>renderCustomers(true),
   products:()=>renderProducts(),groups:()=>renderProducts('groups'),prices:()=>renderProducts('prices'),productLines:()=>renderProducts('lines'),
-  quotes:renderQuotes,finance:renderFinance,accounts:renderAccounts,config:renderConfig,audit:renderAudit,
+  quotes:renderQuotes,requests:renderRequests,finance:renderFinance,accounts:renderAccounts,config:renderConfig,audit:renderAudit,
   analytics:renderAnalytics,behavior:renderBehavior,reports:renderReports,productAnalytics:renderProductAnalytics,
   customerAnalytics:renderCustomerAnalytics,churnRisk:renderChurnRisk
 };
@@ -1485,6 +1533,7 @@ document.addEventListener('click',event=>{
       renderMain();
     },
     'quote-detail':()=>quoteDetail(key),'quote-edit':()=>quoteEditor(key),'quote-new':()=>quoteEditor(''),
+    'request-detail':()=>requestDetail(key),'request-edit':()=>requestEditor(key),'request-new':()=>requestEditor(''),
     'quote-pdf':()=>quotePdf(key).catch(error=>notify(error.message)),
     'quote-add':()=>{
       const list=document.getElementById('quote-lines');

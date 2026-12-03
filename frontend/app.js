@@ -51,6 +51,7 @@ const navigation = {
   productLines: {title:'Sản phẩm',heading:'Sản phẩm',caption:'Quản lý cấp sản phẩm giữa nhóm hàng và mã hàng (SKU).',icon:'box'},
   groups: {title:'Nhóm sản phẩm',heading:'Nhóm sản phẩm',caption:'Tổ chức thiết bị theo nhóm và tra cứu danh mục.',icon:'grid'},
   prices: {title:'Bảng giá',heading:'Bảng giá sản phẩm',caption:'Tra cứu đơn giá hiện hành và lịch sử thay đổi.',icon:'money'},
+  requests: {title:'Nhu cầu khách hàng',heading:'Quản lý nhu cầu khách hàng',caption:'Tiếp nhận yêu cầu mua hàng và theo dõi tiến trình xử lý trước khi lập báo giá.',icon:'orders'},
   quotes: {title:'Báo giá',heading:'Quản lý báo giá',caption:'Lập, cập nhật và xuất báo giá cho khách hàng.',icon:'orders'},
   finance: {title:'Thanh toán và công nợ',heading:'Thanh toán và công nợ',caption:'Đối chiếu giá trị phải thu, khoản đã thanh toán và số dư theo đơn hàng.',icon:'money'},
   analytics: {title:'Phân tích doanh thu',heading:'Phân tích doanh thu',caption:'Theo dõi doanh thu, tốc độ tăng trưởng MoM/YoY và đóng góp theo chi nhánh.',icon:'grid'},

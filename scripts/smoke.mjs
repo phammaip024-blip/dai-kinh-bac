@@ -107,12 +107,24 @@ saved=manager.quotes.find(item=>item.customer===quote.customer);
 manager=await post('quotes/save',{...quote,create:false,code:saved.code,revision:saved.revision,status:'accepted'});
 assert.equal(manager.quotes.find(item=>item.code===saved.code).status,'accepted');
 await post('quotes/save',{...quote,create:false,code:saved.code,revision:manager.quotes.find(item=>item.code===saved.code).revision,status:'sent'},422);
+
+const demandRequest={create:true,customer:'QA-CUSTOMER',product:'QA-SKU',qtyExpected:5,note:'Cần lắp đặt kèm hướng dẫn kỹ thuật.',receivedDate:'2026-11-29',status:'moi',assignee:'nv.qa'};
+manager=await post('requests/save',demandRequest);
+let savedRequest=manager.requests.find(item=>item.customer==='QA-CUSTOMER');
+assert.equal(savedRequest.status,'moi');
+assert.equal(savedRequest.assignee,'nv.qa');
+await post('requests/save',{...demandRequest,create:true,assignee:'ketoan'},422);
+manager=await post('requests/save',{...demandRequest,create:false,code:savedRequest.code,revision:savedRequest.revision,status:'dang_xu_ly'});
+savedRequest=manager.requests.find(item=>item.code===savedRequest.code);
+assert.equal(savedRequest.status,'dang_xu_ly');
+await post('requests/save',{...demandRequest,create:false,code:savedRequest.code,revision:savedRequest.revision,status:'hoan_tat'},422);
 await post('payments/save',{order:'DKB-202611-009',date:'2026-11-30',amount:1000,method:'transfer'},403);
 
 const accountant=await role('ketoan');
 assert.equal(accountant.profile.canImport,true);
 assert.equal(accountant.profile.canAnalyze,false);
 assert.equal(accountant.quotes.length,0);
+assert.equal(accountant.requests.length,0);
 const invalid=sampleCsv.replace('5100000','5.100.000');
 assert.equal((await file('validate',invalid)).needsFix,1);
 await file('commit',invalid,'bad.csv',422);
@@ -152,9 +164,13 @@ await post('orders/revenue',{order:'NHAP-MAU-001',revenueRecorded:true},403);
 lanWorkspace=await post('orders/delivery',{order:'NHAP-MAU-001',deliveryStatus:'pending'});
 assert.ok(lanWorkspace.rows.some(row=>row.order==='NHAP-MAU-001'&&row.deliveryStatus==='pending'));
 
+await post('requests/save',{create:true,customer:'QA-CUSTOMER',product:'QA-SKU',qtyExpected:1,note:'',receivedDate:'2026-11-29',status:'moi'},404);
+
 const scoped=await post('login',{username:'nv.qa',password:credential});
 assert.deepEqual(scoped.customers.map(item=>item.code),['QA-CUSTOMER']);
 assert.equal(scoped.quotes.length,1);
+assert.equal(scoped.requests.length,1);
+assert.equal(scoped.requests[0].status,'dang_xu_ly');
 assert.equal(scoped.payments.length,0);
 assert.equal(scoped.profile.canImport,true);
 const customCsv='MaDonHang,NgayBan,MaKhachHang,MaSanPham,SoLuong,DonGia,MaChiNhanh,TrangThai\nQA-TXN-1,2026-11-29,QA-CUSTOMER,QA-SKU,3,8600000,NAM,completed';
@@ -280,4 +296,4 @@ assert.equal(recovered.profile.id,'ketoan');
 await post('logout',{});
 await post('login',{username:'ketoan',password:recoveryTemporary},401);
 assert.equal((await post('login',{username:'ketoan',password:recoveryReplacement})).profile.id,'ketoan');
-console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes and six business modules.');
+console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes and seven business modules.');

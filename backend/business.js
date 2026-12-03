@@ -67,6 +67,7 @@ const baseView = account => {
     canCustomers:['manager','sales'].includes(account.role),
     canProducts:['manager','sales','admin'].includes(account.role),
     canQuotes:['manager','sales'].includes(account.role),
+    canRequests:['manager','sales'].includes(account.role),
     canFinance:['manager','accounting'].includes(account.role)
   };
 };
@@ -209,6 +210,9 @@ async function readBusinessWorkspace(db,account) {
     'SELECT q.* FROM quotes q LEFT JOIN customer_directory d ON d.code=q.customer LEFT JOIN customers c ON c.code=q.customer WHERE d.owner=? OR (d.code IS NULL AND c.owner=?) OR (d.code IS NULL AND c.code IS NULL) ORDER BY q.created DESC,q.code DESC',
     account.username, account.username) : await dbRows(db,'SELECT * FROM quotes ORDER BY created DESC,code DESC');
   const quoteMap = profile.canQuotes ? mergeByCode(demoQuotes(customerMap,productMap),[],quoteItems.map(decodeQuote)) : new Map();
+  const requestItems = profile.canRequests ? await (account.role === 'sales' ?
+    dbRows(db,'SELECT * FROM customer_requests WHERE assignee=? ORDER BY received_date DESC,code DESC',account.username) :
+    dbRows(db,'SELECT * FROM customer_requests ORDER BY received_date DESC,code DESC')) : [];
   const periods = profile.canAnalyze ? await dbRows(db,'SELECT id,start_date,end_date,as_of,branch,product,created FROM rfm_runs ORDER BY created DESC,id DESC LIMIT 30') : [];
   const ownerNames = Object.fromEntries([...users.values()].filter(user => user.role === 'sales').map(user => [user.username,user.name]));
   return {
@@ -222,6 +226,7 @@ async function readBusinessWorkspace(db,account) {
         dbRows(db,'SELECT filename,created_at AS date,lines,orders,operator FROM batches WHERE operator=? ORDER BY created_at DESC LIMIT 40',account.username) :
         dbRows(db,'SELECT filename,created_at AS date,lines,orders,operator FROM batches ORDER BY created_at DESC LIMIT 40')) : [],
     quotes:[...quoteMap.values()].filter(item => allowedIds.has(item.customer)),
+    requests:requestItems.filter(item => allowedIds.has(item.customer)),
     payments:profile.canFinance ? await paymentList(db,rows) : [],
     accounts:account.role === 'admin' ? [...users.values()].map(({username,name,role,enabled,import_allowed,analyze_allowed,password_hash}) => ({
       username,name,role,enabled,import_allowed,analyze_allowed,passwordSet:!!password_hash,passwordRequest:requestsByUser.get(username) ?? null
@@ -240,6 +245,7 @@ const fieldsByTable = {
   product_groups:['code','name','notes','enabled','revision'],
   product_lines:['code','name','group_code','enabled','revision'],
   quotes:['code','customer','created','expires','creator','status','lines','note','total','revision'],
+  customer_requests:['code','customer','product','qty_expected','note','received_date','status','assignee','creator','created','revision'],
   analytics_settings:['id','value','revision']
 };
 async function saveRecord(db,table,record,previous,actor,action,note='',extras=[]) {
@@ -539,6 +545,38 @@ async function updateQuote(db,account,directory,data) {
     code,customer,created:data.created,expires:data.expires,creator:current?.creator ?? account.username,
     status:data.status,lines:JSON.stringify(lines),note:asText(data.note,500),total:lines.reduce((sum,line) => sum+line.total,0)
   },current?.revision,account.username,current ? 'Cập nhật báo giá' : 'Lập báo giá',data.status);
+}
+
+async function lookupRequest(db,code) {
+  return db.prepare('SELECT * FROM customer_requests WHERE code=?').bind(code).first();
+}
+async function updateCustomerRequest(db,account,directory,data) {
+  requireRole(account,'manager','sales');
+  const code = data.create ? 'YC-' + crypto.randomUUID().slice(0,12).toUpperCase() : asCode(data.code);
+  const current = data.create ? null : await lookupRequest(db,code);
+  if (!current && !data.create) throw new HttpError(404,'Không tìm thấy yêu cầu khách hàng.');
+  verifiedRevision(current,data);
+  const customer = asCode(data.customer);
+  permittedCustomer(account,directory.customerMap,customer);
+  const transitions = {moi:['moi','dang_xu_ly','huy'],dang_xu_ly:['dang_xu_ly','da_bao_gia','huy'],da_bao_gia:['da_bao_gia','hoan_tat','huy'],hoan_tat:[],huy:[]};
+  if (!(transitions[current?.status ?? 'moi'] ?? []).includes(data.status)) throw new HttpError(422,'Không thể cập nhật yêu cầu ở trạng thái này.');
+  const product = asCode(data.product);
+  const productItem = directory.productMap.get(product);
+  if (!productItem || ((!productItem.enabled || !productItem.groupEnabled) && current?.product !== product)) {
+    throw new HttpError(422,'Sản phẩm quan tâm cần tồn tại trong danh mục và đang hoạt động.');
+  }
+  const qtyExpected = asInteger(data.qtyExpected,1,1000000);
+  if (!validDate(data.receivedDate)) throw new HttpError(422,'Ngày tiếp nhận không hợp lệ.');
+  let assignee = account.username;
+  if (account.role !== 'sales') {
+    assignee = asText(data.assignee,32);
+    const eligible = await findAccount(db,assignee);
+    if (eligible?.role !== 'sales' || !eligible.enabled) throw new HttpError(422,'Nhân viên phụ trách cần có tài khoản đang hoạt động.');
+  }
+  return saveRecord(db,'customer_requests',{
+    code,customer,product,qty_expected:qtyExpected,note:asText(data.note,500),received_date:data.receivedDate,
+    status:data.status,assignee,creator:current?.creator ?? account.username,created:current?.created ?? nowIso()
+  },current?.revision,account.username,current ? 'Cập nhật yêu cầu khách hàng' : 'Tiếp nhận yêu cầu khách hàng',data.status);
 }
 
 async function postPayment(db,account,directory,data) {
