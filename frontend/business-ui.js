@@ -1,6 +1,6 @@
 const uiRoles={admin:'Quản trị viên',manager:'Trưởng phòng kinh doanh',sales:'Nhân viên kinh doanh',accounting:'Kế toán'};
 const uiOrderStatuses={pending:'Mới',confirmed:'Đã xác nhận',completed:'Hoàn thành',canceled:'Đã hủy'};
-const uiQuoteStatuses={draft:'Bản nháp',sent:'Đã gửi',accepted:'Đã chấp nhận',rejected:'Từ chối'};
+const uiQuoteStatuses={draft:'Bản nháp',pending_approval:'Chờ phê duyệt',sent:'Đã gửi',accepted:'Khách hàng chấp nhận',rejected:'Khách hàng từ chối',converted:'Đã chuyển thành đơn hàng'};
 const uiRequestStatuses={moi:'Mới',dang_xu_ly:'Đang xử lý',da_bao_gia:'Đã báo giá',hoan_tat:'Hoàn tất',huy:'Đã hủy'};
 const uiPaymentMethods={transfer:'Chuyển khoản',cash:'Tiền mặt',other:'Khác'};
 const uiDebtStatuses={unpaid:'Chưa thanh toán',partial:'Thanh toán một phần',paid:'Đã thanh toán'};
@@ -451,17 +451,32 @@ function requestEditor(code) {
     `<div class="form-grid">${fields}</div>`,
     form=>save('/api/requests/save',{...formObject(form),code:item?.code??'',revision:item?.revision??'',create:!item},'Đã lưu yêu cầu khách hàng.'),'Lưu yêu cầu');
 }
+const quoteTransitions={draft:['draft','pending_approval','sent'],pending_approval:['pending_approval','draft','sent'],
+  sent:['sent','accepted','rejected'],accepted:['accepted'],rejected:[],converted:[]};
+function nowDate() { return new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Ho_Chi_Minh'}); }
+function quoteExpired(item) {
+  return ['draft','pending_approval','sent','accepted'].includes(item.status) && item.expires<nowDate();
+}
+function quoteStatusLabel(item) { return quoteExpired(item)?'Hết hiệu lực':uiQuoteStatuses[item.status]; }
+function quoteStatusTone(item) {
+  if (quoteExpired(item)) return 'muted';
+  return ['rejected'].includes(item.status)?'muted':['draft','pending_approval'].includes(item.status)?'warn':'';
+}
+function quoteEditable(item) { return !quoteExpired(item) && quoteTransitions[item.status].length>0; }
 function renderQuotes() {
   const f=screen('quotes');
   const matched=state.data.quotes.filter(item=>textMatch(f.term,item.code,customerName(item.customer))&&
-    (!f.status||item.status===f.status)&&(!f.start||item.created>=f.start)&&(!f.end||item.created<=f.end)).sort((a,b)=>b.created.localeCompare(a.created)||b.code.localeCompare(a.code));
+    (!f.status||(f.status==='expired'?quoteExpired(item):item.status===f.status&&!quoteExpired(item)))&&
+    (!f.start||item.created>=f.start)&&(!f.end||item.created<=f.end)).sort((a,b)=>b.created.localeCompare(a.created)||b.code.localeCompare(a.code));
   const toolbar=inlineSearch('quotes',f.term,'Tìm mã báo giá hoặc khách hàng')+
-    inlineFilter('quotes','status','Trạng thái',[['','Tất cả'],...Object.entries(uiQuoteStatuses)],f.status)+
+    inlineFilter('quotes','status','Trạng thái',[['','Tất cả'],...Object.entries(uiQuoteStatuses),['expired','Hết hiệu lực']],f.status)+
     filterDate('quotes','start','Từ ngày',f.start)+filterDate('quotes','end','Đến ngày',f.end);
   return tableSection('Danh sách báo giá',matched.length+' báo giá',['Mã báo giá','Khách hàng','Ngày lập','Hạn hiệu lực','Trạng thái',['Tổng giá trị',true],'Thao tác'],
     matched.map(item=>[td(linkButton(item.code,'quote-detail',item.code)),cell(customerName(item.customer)),cell(dateLabel(item.created)),cell(dateLabel(item.expires)),
-      td(statusBadge(uiQuoteStatuses[item.status],item.status==='rejected'?'muted':item.status==='draft'?'warn':'')),moneyCell(item.total),
-      actionCell(['draft','sent'].includes(item.status)&&button('Chỉnh sửa','quote-edit',item.code),button('Tải PDF','quote-pdf',item.code))
+      td(statusBadge(quoteStatusLabel(item),quoteStatusTone(item))),moneyCell(item.total),
+      actionCell(quoteEditable(item)&&button('Chỉnh sửa','quote-edit',item.code),
+        item.status==='accepted'&&!quoteExpired(item)&&button('Chuyển đơn hàng','quote-convert',item.code),
+        button('Tải PDF','quote-pdf',item.code))
     ]),toolbar,'quotes',10,button('Lập báo giá','quote-new','',true));
 }
 
@@ -469,11 +484,15 @@ function quoteDetail(code) {
   const item=byId(state.data.quotes,'code',code);
   if (!item) return;
   openDialog('Báo giá '+code,customerName(item.customer),
-    detailFields([['Ngày lập',dateLabel(item.created)],['Hiệu lực đến',dateLabel(item.expires)],['Trạng thái',uiQuoteStatuses[item.status]],['Ghi chú',item.note]])+
-    gridTable(['SKU','Sản phẩm',['Số lượng',true],['Đơn giá',true],['Chiết khấu',true],['Thành tiền',true]],
-      item.lines.map(line=>[cell(line.sku),cell(line.name),numberCell(line.qty),moneyCell(line.price),td(percent(line.discount),'num'),moneyCell(line.total)]))+
+    detailFields([['Ngày lập',dateLabel(item.created)],['Hiệu lực đến',dateLabel(item.expires)],['Trạng thái',quoteStatusLabel(item)],
+      ['Điều kiện thanh toán',item.payment_terms],['Điều kiện giao hàng',item.delivery_terms],['Ghi chú',item.note],
+      ...(item.order_code?[['Đơn hàng phát sinh',item.order_code]]:[])])+
+    gridTable(['SKU','Sản phẩm',['Số lượng',true],['Đơn giá',true],['Chiết khấu',true],['Thuế',true],['Thành tiền',true]],
+      item.lines.map(line=>[cell(line.sku),cell(line.name),numberCell(line.qty),moneyCell(line.price),td(percent(line.discount),'num'),td(percent(line.tax??0),'num'),moneyCell(line.total)]))+
     `<p class="quote-total">Tổng giá trị <strong>${showMoney(item.total)}</strong></p><div class="row-actions">${button('Tải PDF','quote-pdf',code,true)}
-    ${['draft','sent'].includes(item.status)?button('Chỉnh sửa','quote-edit',code):''}</div>`,null,undefined,true);
+    ${quoteEditable(item)?button('Chỉnh sửa','quote-edit',code):''}
+    ${item.status==='accepted'&&!quoteExpired(item)?button('Chuyển đơn hàng','quote-convert',code):''}
+    ${item.order_code?button('Xem đơn hàng','quote-view-order',item.order_code):''}</div>`,null,undefined,true);
 }
 
 function quoteLine(item={}) {
@@ -484,21 +503,24 @@ function quoteLine(item={}) {
     ${formField('qty','SL',item.qty??1,{type:'number',min:1,max:100000,required:true})}
     ${formField('price','Đơn giá (VND)',item.price??'',{type:'number',min:0,max:100000000,required:true})}
     ${formField('discount','CK (%)',item.discount??0,{type:'number',min:0,max:100,required:true})}
+    ${formField('tax','Thuế (%)',item.tax??0,{type:'number',min:0,max:100,required:true})}
     <button type="button" class="btn quiet quote-remove" data-business="quote-remove" aria-label="Bỏ dòng sản phẩm">${icon('close')}</button>
   </div>`;
 }
 function quoteEditor(code) {
   const item=byId(state.data.quotes,'code',code);
-  const options=item?.status==='sent'?['sent','accepted','rejected']:['draft','sent'];
-  const date=new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Ho_Chi_Minh'});
+  const options=quoteTransitions[item?.status??'draft'];
+  const date=nowDate();
   const fields=formField('customer','Khách hàng',item?.customer??'',{list:[['','Chọn khách hàng'],...state.data.customers.map(customer=>[customer.code,customer.name+' · '+customer.code])],required:true})+
     formField('status','Trạng thái',item?.status??'draft',{list:options.map(status=>[status,uiQuoteStatuses[status]])})+
     formField('created','Ngày lập',item?.created??date,{type:'date',required:true})+
     formField('expires','Hiệu lực đến',item?.expires??shiftDays(date,15),{type:'date',required:true})+
+    formField('paymentTerms','Điều kiện thanh toán',item?.payment_terms??'',{wide:true})+
+    formField('deliveryTerms','Điều kiện giao hàng',item?.delivery_terms??'',{wide:true})+
     formField('note','Ghi chú',item?.note??'',{type:'textarea',wide:true});
   openDialog(item?'Chỉnh sửa báo giá':'Lập báo giá',item?.code??'',
     `<div class="form-grid">${fields}</div><div class="quote-lines" id="quote-lines">${(item?.lines??[{}]).map(quoteLine).join('')}</div>
-    <div class="quote-footer">${button('Thêm dòng sản phẩm','quote-add')}<span>Tổng sau chiết khấu <strong id="quote-calculation">${showMoney(item?.total??0)}</strong></span></div>`,
+    <div class="quote-footer">${button('Thêm dòng sản phẩm','quote-add')}<span>Tổng sau chiết khấu và thuế <strong id="quote-calculation">${showMoney(item?.total??0)}</strong></span></div>`,
     form=>{
       const data=formObject(form);
       const lines=[...form.querySelectorAll('.quote-line')].map(row=>Object.fromEntries([...row.querySelectorAll('[name]')].map(field=>[field.name,field.value])));
@@ -509,10 +531,27 @@ function updateQuoteTotal(form) {
   const rows=[...form.querySelectorAll('.quote-line')];
   const total=rows.reduce((sum,row)=>{
     const value=name=>Number(row.querySelector('[name="'+name+'"]').value);
-    return sum+Math.round(value('qty')*value('price')*(100-value('discount'))/100);
+    return sum+Math.round(Math.round(value('qty')*value('price')*(100-value('discount'))/100)*(100+value('tax'))/100);
   },0);
   form.querySelector('#quote-calculation').textContent=showMoney(total);
   for (const row of rows) row.querySelector('.quote-remove').disabled=rows.length<=1;
+}
+function quoteConvertDialog(code) {
+  const item=byId(state.data.quotes,'code',code);
+  if (!item) return;
+  openDialog('Chuyển báo giá thành đơn hàng',code,
+    `<p>Hệ thống sẽ tạo một đơn hàng mới từ nội dung báo giá này cho khách hàng ${html(customerName(item.customer))}.
+    Sau khi chuyển đổi, báo giá sẽ không thể sửa hoặc chuyển đổi lại.</p>`,
+    ()=>save('/api/quotes/convert',{code,revision:item.revision},'Đã chuyển báo giá thành đơn hàng.'),'Xác nhận chuyển đổi');
+}
+function viewConvertedOrder(code) {
+  const row=state.data.rows.find(item=>item.order===code);
+  if (!row) { notify('Không tìm thấy đơn hàng.'); return; }
+  const f=state.filters;
+  f.range='custom';f.start=row.date;f.end=today();f.customer=row.customer;f.product='';f.status='';f.branch='';
+  state.search=code;
+  if (dialog.open) dialog.close();
+  replacePage('orders');
 }
 
 function financeOrders() {
@@ -1462,10 +1501,12 @@ async function quotePdf(code) {
   if (!item) return;
   return exportReport('pdf',{
     title:'Báo giá '+code,key:code,filename:'bao-gia-'+code,
-    caption:customerName(item.customer)+' · Lập '+dateLabel(item.created)+' · Hiệu lực đến '+dateLabel(item.expires)+' · '+uiQuoteStatuses[item.status],
-    table:[['SKU','Sản phẩm','Số lượng','Đơn giá (VND)','Chiết khấu','Thành tiền (VND)'],
-      ...item.lines.map(line=>[line.sku,line.name,line.qty,line.price,percent(line.discount),line.total])],
-    footer:'Tổng giá trị '+showMoney(item.total)+(item.note?' · '+item.note:'')
+    caption:customerName(item.customer)+' · Lập '+dateLabel(item.created)+' · Hiệu lực đến '+dateLabel(item.expires)+' · '+quoteStatusLabel(item),
+    table:[['SKU','Sản phẩm','Số lượng','Đơn giá (VND)','Chiết khấu','Thuế','Thành tiền (VND)'],
+      ...item.lines.map(line=>[line.sku,line.name,line.qty,line.price,percent(line.discount),percent(line.tax??0),line.total])],
+    footer:'Tổng giá trị '+showMoney(item.total)+
+      (item.payment_terms?' · TT thanh toán: '+item.payment_terms:'')+
+      (item.delivery_terms?' · ĐK giao hàng: '+item.delivery_terms:'')+(item.note?' · '+item.note:'')
   });
 }
 function visitCustomerOrders(code,fromRfm=false) {
@@ -1533,6 +1574,7 @@ document.addEventListener('click',event=>{
       renderMain();
     },
     'quote-detail':()=>quoteDetail(key),'quote-edit':()=>quoteEditor(key),'quote-new':()=>quoteEditor(''),
+    'quote-convert':()=>quoteConvertDialog(key),'quote-view-order':()=>viewConvertedOrder(key),
     'request-detail':()=>requestDetail(key),'request-edit':()=>requestEditor(key),'request-new':()=>requestEditor(''),
     'quote-pdf':()=>quotePdf(key).catch(error=>notify(error.message)),
     'quote-add':()=>{

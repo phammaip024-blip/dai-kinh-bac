@@ -172,7 +172,8 @@ function demoQuotes(customerMap,productMap) {
   return [['BG-DEMO-001','KH-001','MTR-150','sent'], ['BG-DEMO-002','KH-002','INV-220','draft']].map(([code,customer,sku,status]) => {
     const product = products.find(item=>item.code===sku);
     return {code,customer,created:'2026-11-25',expires:'2026-12-15',creator:customerMap.get(customer)?.owner ?? 'manager',status,note:'Thiết bị truyền động theo yêu cầu.',revision:'',
-      lines:[{sku,name:product.name,qty:2,price:product.price,discount:0,total:2*product.price}], total:2*product.price};
+      payment_terms:'Chuyển khoản trong 30 ngày kể từ ngày giao hàng.',delivery_terms:'Giao tại kho khách hàng trong 7 ngày làm việc.',order_code:null,
+      lines:[{sku,name:product.name,qty:2,price:product.price,discount:0,tax:10,total:Math.round(2*product.price*1.1)}], total:Math.round(2*product.price*1.1)};
   });
 }
 
@@ -244,7 +245,7 @@ const fieldsByTable = {
   product_directory:['code','name','group_code','unit','specs','enabled','price','product_code','revision'],
   product_groups:['code','name','notes','enabled','revision'],
   product_lines:['code','name','group_code','enabled','revision'],
-  quotes:['code','customer','created','expires','creator','status','lines','note','total','revision'],
+  quotes:['code','customer','created','expires','creator','status','lines','note','total','payment_terms','delivery_terms','revision'],
   customer_requests:['code','customer','product','qty_expected','note','received_date','status','assignee','creator','created','revision'],
   analytics_settings:['id','value','revision']
 };
@@ -511,6 +512,13 @@ async function lookupQuote(db,directory,code) {
   const saved = await db.prepare('SELECT * FROM quotes WHERE code=?').bind(code).first();
   return saved ? decodeQuote(saved) : demoQuotes(directory.customerMap,directory.productMap).find(row => row.code === code);
 }
+const quoteTransitions = {
+  draft:['draft','pending_approval','sent'], pending_approval:['pending_approval','draft','sent'],
+  sent:['sent','accepted','rejected'], accepted:['accepted'], rejected:[], converted:[]
+};
+function quoteExpired(quote) {
+  return ['draft','pending_approval','sent','accepted'].includes(quote.status) && quote.expires < nowIso().slice(0,10);
+}
 async function updateQuote(db,account,directory,data) {
   requireRole(account,'manager','sales');
   const code = data.create ? 'BG-' + crypto.randomUUID().slice(0,12).toUpperCase() : asCode(data.code);
@@ -518,12 +526,10 @@ async function updateQuote(db,account,directory,data) {
   if (!current && !data.create) throw new HttpError(404,'Không tìm thấy báo giá.');
   if (current) permittedCustomer(account,directory.customerMap,current.customer);
   verifiedRevision(current,data);
+  if (current && quoteExpired(current)) throw new HttpError(422,'Báo giá đã hết hiệu lực, không thể cập nhật.');
   const customer = asCode(data.customer);
   permittedCustomer(account,directory.customerMap,customer);
-  const statuses = {
-    draft:['draft','sent'], sent:['sent','accepted','rejected'], accepted:[], rejected:[]
-  };
-  if (!(statuses[current?.status ?? 'draft'].includes(data.status))) throw new HttpError(422,'Không thể cập nhật báo giá ở trạng thái này.');
+  if (!quoteTransitions[current?.status ?? 'draft'].includes(data.status)) throw new HttpError(422,'Không thể cập nhật báo giá ở trạng thái này.');
   if (!validDate(data.created) || !validDate(data.expires) || data.created > data.expires ||
       !Array.isArray(data.lines) || data.lines.length < 1 || data.lines.length > 40) {
     throw new HttpError(422,'Kiểm tra ngày lập, hạn báo giá và số dòng sản phẩm.');
@@ -539,12 +545,57 @@ async function updateQuote(db,account,directory,data) {
     const qty = asInteger(line.qty,1,100000);
     const price = asInteger(line.price,0,100000000);
     const discount = asInteger(line.discount,0,100);
-    return {sku,name:product.name,qty,price,discount,total:Math.round(qty*price*(100-discount)/100)};
+    const tax = asInteger(line.tax ?? 0,0,100);
+    const total = Math.round(Math.round(qty*price*(100-discount)/100)*(100+tax)/100);
+    return {sku,name:product.name,qty,price,discount,tax,total};
   });
   return saveRecord(db,'quotes',{
     code,customer,created:data.created,expires:data.expires,creator:current?.creator ?? account.username,
-    status:data.status,lines:JSON.stringify(lines),note:asText(data.note,500),total:lines.reduce((sum,line) => sum+line.total,0)
+    status:data.status,lines:JSON.stringify(lines),note:asText(data.note,500),total:lines.reduce((sum,line) => sum+line.total,0),
+    payment_terms:asText(data.paymentTerms,250),delivery_terms:asText(data.deliveryTerms,250)
   },current?.revision,account.username,current ? 'Cập nhật báo giá' : 'Lập báo giá',data.status);
+}
+async function convertQuote(db,account,directory,data) {
+  requireRole(account,'manager','sales');
+  const code = asCode(data.code);
+  const quote = await lookupQuote(db,directory,code);
+  if (!quote) throw new HttpError(404,'Không tìm thấy báo giá.');
+  permittedCustomer(account,directory.customerMap,quote.customer);
+  verifiedRevision(quote,data);
+  if (quote.status !== 'accepted') throw new HttpError(422,'Chỉ có thể chuyển thành đơn hàng khi báo giá đã được khách hàng chấp nhận.');
+  if (quoteExpired(quote)) throw new HttpError(422,'Báo giá đã hết hiệu lực, không thể chuyển thành đơn hàng.');
+  const customer = directory.customerMap.get(quote.customer);
+  const orderCode = 'DH-' + code.slice(3);
+  const newRevision = crypto.randomUUID();
+  const [lockResult] = await db.batch([db.prepare(
+    "UPDATE quotes SET status='converted',order_code=?,revision=? WHERE code=? AND revision=? AND status='accepted'"
+  ).bind(orderCode,newRevision,code,quote.revision)]);
+  if (!revisionChanges(lockResult)) throw new HttpError(409,'Báo giá đã được chuyển đổi hoặc đã thay đổi. Hãy tải lại dữ liệu.');
+  const batchId = crypto.randomUUID();
+  const statements = [
+    db.prepare("INSERT INTO customers(code,name,owner) VALUES (?,?,CASE WHEN ?='minh' THEN 'minh' ELSE 'lan' END) ON CONFLICT(code) DO NOTHING")
+      .bind(customer.code,customer.name,customer.owner),
+    db.prepare('INSERT INTO batches(id,filename,created_at,lines,orders,operator) VALUES (?,?,?,?,?,?)')
+      .bind(batchId,'Chuyển đổi báo giá ' + code,nowIso(),quote.lines.length,1,account.username),
+    db.prepare('INSERT INTO orders(code,sale_date,customer,batch,branch,status,quote_code) VALUES (?,?,?,?,?,?,?)')
+      .bind(orderCode,nowIso().slice(0,10),customer.code,batchId,customer.branch,'pending',code),
+    auditRow(db,account.username,'Chuyển báo giá thành đơn hàng',orderCode,code)
+  ];
+  for (const line of quote.lines) {
+    const product = directory.productMap.get(line.sku);
+    statements.push(db.prepare('INSERT INTO products(code,name,category) VALUES (?,?,?) ON CONFLICT(code) DO NOTHING')
+      .bind(line.sku,product?.name ?? line.name,product?.category ?? 'Khác'));
+    statements.push(db.prepare('INSERT INTO sales_lines(order_code,line_code,sku,quantity,unit_price) VALUES (?,?,?,?,?)')
+      .bind(orderCode,line.sku,line.sku,line.qty,Math.round(line.total/line.qty)));
+  }
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    await db.batch([db.prepare("UPDATE quotes SET status='accepted',order_code=NULL,revision=? WHERE code=? AND revision=?")
+      .bind(crypto.randomUUID(),code,newRevision)]);
+    throw error;
+  }
+  return orderCode;
 }
 
 async function lookupRequest(db,code) {

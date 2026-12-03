@@ -108,6 +108,44 @@ manager=await post('quotes/save',{...quote,create:false,code:saved.code,revision
 assert.equal(manager.quotes.find(item=>item.code===saved.code).status,'accepted');
 await post('quotes/save',{...quote,create:false,code:saved.code,revision:manager.quotes.find(item=>item.code===saved.code).revision,status:'sent'},422);
 
+const convertRevision=manager.quotes.find(item=>item.code===saved.code).revision;
+await post('quotes/convert',{code:'BG-UNKNOWN',revision:convertRevision},404);
+let converted=await post('quotes/convert',{code:saved.code,revision:convertRevision});
+let convertedQuote=converted.quotes.find(item=>item.code===saved.code);
+assert.equal(convertedQuote.status,'converted');
+assert.ok(convertedQuote.order_code);
+const generatedOrder=convertedQuote.order_code;
+assert.ok(converted.rows.some(row=>row.order===generatedOrder&&row.customer==='QA-CUSTOMER'&&row.sku==='QA-SKU'&&row.qty===2&&row.status==='pending'));
+await post('quotes/convert',{code:saved.code,revision:convertedQuote.revision},422);
+
+const taxQuote={create:true,customer:'QA-CUSTOMER',created:'2026-11-29',expires:'2026-12-31',status:'draft',
+  paymentTerms:'Chuyển khoản 50% trước, 50% sau giao hàng.',deliveryTerms:'Giao tại nhà máy khách hàng.',
+  note:'Báo giá có thuế.',lines:[{sku:'QA-SKU',qty:1,price:8600000,discount:0,tax:10}]};
+manager=await post('quotes/save',taxQuote);
+let taxSaved=manager.quotes.find(item=>item.customer==='QA-CUSTOMER'&&item.note===taxQuote.note);
+assert.equal(taxSaved.total,9460000);
+assert.equal(taxSaved.payment_terms,taxQuote.paymentTerms);
+assert.equal(taxSaved.delivery_terms,taxQuote.deliveryTerms);
+manager=await post('quotes/save',{...taxQuote,create:false,code:taxSaved.code,revision:taxSaved.revision,status:'pending_approval'});
+taxSaved=manager.quotes.find(item=>item.code===taxSaved.code);
+assert.equal(taxSaved.status,'pending_approval');
+await post('quotes/save',{...taxQuote,create:false,code:taxSaved.code,revision:taxSaved.revision,status:'accepted'},422);
+manager=await post('quotes/save',{...taxQuote,create:false,code:taxSaved.code,revision:taxSaved.revision,status:'sent'});
+taxSaved=manager.quotes.find(item=>item.code===taxSaved.code);
+manager=await post('quotes/save',{...taxQuote,create:false,code:taxSaved.code,revision:taxSaved.revision,status:'rejected'});
+taxSaved=manager.quotes.find(item=>item.code===taxSaved.code);
+assert.equal(taxSaved.status,'rejected');
+await post('quotes/convert',{code:taxSaved.code,revision:taxSaved.revision},422);
+
+const expiringQuote={create:true,customer:'QA-CUSTOMER',created:'2026-11-29',expires:'2026-12-31',status:'sent',note:'Báo giá kiểm tra hết hiệu lực.',lines:[{sku:'QA-SKU',qty:1,price:8600000,discount:0}]};
+manager=await post('quotes/save',expiringQuote);
+let expiring=manager.quotes.find(item=>item.customer==='QA-CUSTOMER'&&item.note===expiringQuote.note);
+manager=await post('quotes/save',{...expiringQuote,create:false,code:expiring.code,revision:expiring.revision,status:'accepted'});
+expiring=manager.quotes.find(item=>item.code===expiring.code);
+await env.DB.prepare("UPDATE quotes SET expires='2020-01-01' WHERE code=?").bind(expiring.code).run();
+await post('quotes/convert',{code:expiring.code,revision:expiring.revision},422);
+await post('quotes/save',{...expiringQuote,create:false,code:expiring.code,revision:expiring.revision,status:'accepted'},422);
+
 const demandRequest={create:true,customer:'QA-CUSTOMER',product:'QA-SKU',qtyExpected:5,note:'Cần lắp đặt kèm hướng dẫn kỹ thuật.',receivedDate:'2026-11-29',status:'moi',assignee:'nv.qa'};
 manager=await post('requests/save',demandRequest);
 let savedRequest=manager.requests.find(item=>item.customer==='QA-CUSTOMER');
@@ -168,7 +206,7 @@ await post('requests/save',{create:true,customer:'QA-CUSTOMER',product:'QA-SKU',
 
 const scoped=await post('login',{username:'nv.qa',password:credential});
 assert.deepEqual(scoped.customers.map(item=>item.code),['QA-CUSTOMER']);
-assert.equal(scoped.quotes.length,1);
+assert.equal(scoped.quotes.length,3);
 assert.equal(scoped.requests.length,1);
 assert.equal(scoped.requests[0].status,'dang_xu_ly');
 assert.equal(scoped.payments.length,0);
@@ -176,7 +214,7 @@ assert.equal(scoped.profile.canImport,true);
 const customCsv='MaDonHang,NgayBan,MaKhachHang,MaSanPham,SoLuong,DonGia,MaChiNhanh,TrangThai\nQA-TXN-1,2026-11-29,QA-CUSTOMER,QA-SKU,3,8600000,NAM,completed';
 assert.equal((await file('validate',customCsv.replace('QA-CUSTOMER','KH-002'))).needsFix,1);
 imported=await file('commit',customCsv,'qa.csv',201);
-assert.deepEqual(imported.workspace.rows.map(row=>row.order),['QA-TXN-1']);
+assert.deepEqual(imported.workspace.rows.map(row=>row.order).sort(),[generatedOrder,'QA-TXN-1'].sort());
 await post('customers/assign',{code:'QA-CUSTOMER',owner:'minh',revision:customer.revision},403);
 await post('rfm/run',{start:'2026-01-01',end:'2026-11-30',asOf:'2026-11-30',branch:'NAM'},403);
 
