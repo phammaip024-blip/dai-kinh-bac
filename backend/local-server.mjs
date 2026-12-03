@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export function localDatabase(filename=':memory:') {
@@ -56,9 +57,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const option=(name,fallback)=>args.includes(name)?args[args.indexOf(name)+1]:fallback;
   const port=Number(option('--port',process.env.PORT||4173));
   const host=option('--host',process.env.PORT?'0.0.0.0':'127.0.0.1');
-  const dataFolder=new URL('../.local-data/',import.meta.url);
-  mkdirSync(dataFolder,{recursive:true});
-  const env={DB:localDatabase(fileURLToPath(new URL('dai-kinh-bac.sqlite',dataFolder)))};
+  const dataDir=process.env.DATA_DIR?resolve(process.env.DATA_DIR):fileURLToPath(new URL('../.local-data/',import.meta.url));
+  mkdirSync(dataDir,{recursive:true});
+  const env={DB:localDatabase(join(dataDir,'dai-kinh-bac.sqlite'))};
 
   createServer(async (req, res) => {
     try {
