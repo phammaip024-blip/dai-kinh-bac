@@ -54,8 +54,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const { default: worker } = await import('../dist/server/index.js');
   const args = process.argv.slice(2);
   const option=(name,fallback)=>args.includes(name)?args[args.indexOf(name)+1]:fallback;
-  const port=Number(option('--port',4173));
-  const host=option('--host','127.0.0.1');
+  const port=Number(option('--port',process.env.PORT||4173));
+  const host=option('--host',process.env.PORT?'0.0.0.0':'127.0.0.1');
   const dataFolder=new URL('../.local-data/',import.meta.url);
   mkdirSync(dataFolder,{recursive:true});
   const env={DB:localDatabase(fileURLToPath(new URL('dai-kinh-bac.sqlite',dataFolder)))};
@@ -78,6 +78,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       res.writeHead(500).end('Preview error');
     }
   }).listen(port, host, function () {
-    console.log('Đại Kinh Bắc đang chạy tại http://127.0.0.1:' + this.address().port + '/');
+    console.log('Đại Kinh Bắc đang chạy tại http://' + (host === '0.0.0.0' ? '127.0.0.1' : host) + ':' + this.address().port + '/');
   });
 }
