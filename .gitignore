@@ -3,6 +3,7 @@ dist/
 .sites-runtime/
 *.sqlite*
 .local-data/
+backups/
 .env
 .env.*
 !.env.example
