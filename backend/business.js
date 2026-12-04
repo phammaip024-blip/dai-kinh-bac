@@ -2,9 +2,10 @@ const roles = {
   admin:'Quản trị viên', manager:'Trưởng phòng kinh doanh', sales:'Nhân viên kinh doanh', accounting:'Kế toán', warehouse:'Nhân viên kho'
 };
 const branches = [{code:'BAC',name:'Miền Bắc'},{code:'NAM',name:'Miền Nam'}];
-const branchWarehouse = {BAC:'KHO-BAC',NAM:'KHO-NAM'};
-const warehouseList = branches.map(branch => ({code:branchWarehouse[branch.code],name:'Kho '+branch.name,branch:branch.code}));
-const allowedWarehouse = code => warehouseList.some(item => item.code === code);
+function allowedWarehouse(directory,code,previousCode) {
+  const warehouse = directory.warehouseMap.get(code);
+  return !!warehouse && (!!warehouse.enabled || previousCode === code);
+}
 const openingBalanceTemplateRows = [
   ['SKU','TenSanPham','DonViTinh','SoLuongTonBanDau','DonGiaVon','GhiChu'],
   ['MA-SKU-VI-DU','Tên sản phẩm (chỉ để đối chiếu; không dùng để liên kết)','Cái','100','150000','Xóa dòng ví dụ này trước khi nhập dữ liệu thật.']
@@ -123,11 +124,12 @@ async function findAccount(db, username) {
   return override ? {...item,...override} : item ?? null;
 }
 async function catalog(db) {
-  const [legacyCustomers,customerUpdates,legacyProducts,productUpdates,groupUpdates,productLineUpdates] = await Promise.all([
+  const [legacyCustomers,customerUpdates,legacyProducts,productUpdates,groupUpdates,productLineUpdates,warehouseRows] = await Promise.all([
     dbRows(db,'SELECT * FROM customers'), dbRows(db,'SELECT * FROM customer_directory'),
     dbRows(db,'SELECT * FROM products'), dbRows(db,'SELECT * FROM product_directory'), dbRows(db,'SELECT * FROM product_groups'),
-    dbRows(db,'SELECT * FROM product_lines')
+    dbRows(db,'SELECT * FROM product_lines'), dbRows(db,'SELECT * FROM warehouses ORDER BY code')
   ]);
+  const warehouseMap = new Map(warehouseRows.map(item => [item.code,item]));
   const groupMap = mergeByCode(standardGroups,[],groupUpdates);
   const productLineMap = mergeByCode(standardProductLines,[],productLineUpdates);
   const legacyCustomerRows = legacyCustomers
@@ -154,7 +156,21 @@ async function catalog(db) {
     product.productName = line?.name ?? null;
     product.productEnabled = line?.enabled ?? 0;
   }
-  return {customerMap,productMap,groupMap,productLineMap};
+  return {customerMap,productMap,groupMap,productLineMap,warehouseMap};
+}
+async function updateWarehouse(db,account,directory,data) {
+  requireRole(account,'warehouse');
+  const code = asCode(data.code);
+  const current = data.create ? null : directory.warehouseMap.get(code);
+  if (data.create && current) throw new HttpError(409,'Mã kho đã tồn tại.');
+  if (!data.create && !current) throw new HttpError(404,'Không tìm thấy kho.');
+  verifiedRevision(current,data);
+  const name = asText(data.name,120);
+  const branch = asText(data.branch,4);
+  if (!name || !allowedBranch(branch)) throw new HttpError(422,'Cần tên kho và chi nhánh hợp lệ.');
+  return saveRecord(db,'warehouses',{
+    code,name,branch,address:asText(data.address,250),description:asText(data.description,250),enabled:data.enabled?1:0
+  },current?.revision,account.username,current?'Cập nhật kho':'Thêm kho');
 }
 function canSeeCustomer(account,customer) {
   return !!customer && (account.role !== 'sales' || customer.owner === account.username);
@@ -243,7 +259,7 @@ async function readBusinessWorkspace(db,account) {
     requests:requestItems.filter(item => allowedIds.has(item.customer)),
     salesOrders:profile.canOrders ? await orderList(db,account,directory) : [],
     payments:profile.canFinance ? await paymentList(db,rows) : [],
-    warehouses:profile.canWarehouseFull || profile.canWarehouseBasic ? warehouseList : [],
+    warehouses:profile.canWarehouseFull || profile.canWarehouseBasic ? [...directory.warehouseMap.values()] : [],
     suppliers:profile.canWarehouseFull ? await dbRows(db,'SELECT * FROM suppliers ORDER BY name') : [],
     goodsReceipts:profile.canWarehouseFull ? await goodsReceiptList(db) : [],
     goodsIssues:profile.canWarehouseFull ? await goodsIssueList(db) : [],
@@ -273,7 +289,8 @@ const fieldsByTable = {
   quotes:['code','customer','created','expires','creator','status','lines','note','total','payment_terms','delivery_terms','revision'],
   customer_requests:['code','customer','product','qty_expected','note','received_date','status','assignee','creator','created','revision'],
   analytics_settings:['id','value','revision'],
-  suppliers:['code','name','contact','phone','email','address','enabled','revision','demo_batch']
+  suppliers:['code','name','contact','phone','email','address','tax_code','enabled','revision','demo_batch'],
+  warehouses:['code','name','branch','address','description','enabled','revision']
 };
 async function saveRecord(db,table,record,previous,actor,action,note='',extras=[]) {
   const fields = fieldsByTable[table];
@@ -790,7 +807,10 @@ async function orderRemainingBySku(db,orderCode) {
   return new Map(lines.map(line => [line.sku, line.qty - (issuedMap.get(line.sku) ?? 0)]));
 }
 
-async function heldBySku(db) {
+async function heldBySku(db,directory) {
+  const warehouses = [...directory.warehouseMap.values()];
+  const branchWarehouse = new Map(warehouses.map(item => [item.branch,item.code]));
+  const fallbackWarehouse = branchWarehouse.get('BAC') ?? warehouses[0]?.code;
   const rows = await dbRows(db, `SELECT o.code AS orderCode, o.branch, l.sku, l.quantity AS qty,
       COALESCE((SELECT SUM(il.qty) FROM goods_issue_lines il JOIN goods_issues gi ON gi.code=il.issue_code
         WHERE gi.status='confirmed' AND gi.reversed_at IS NULL AND gi.order_code=o.code AND il.sku=l.sku),0) AS issued
@@ -800,7 +820,7 @@ async function heldBySku(db) {
   for (const row of rows) {
     const remaining = row.qty - row.issued;
     if (remaining <= 0) continue;
-    const key = (branchWarehouse[row.branch] ?? branchWarehouse.BAC) + '|' + row.sku;
+    const key = (branchWarehouse.get(row.branch) ?? fallbackWarehouse) + '|' + row.sku;
     const entry = held.get(key) ?? {total:0,byOrder:new Map()};
     entry.total += remaining;
     entry.byOrder.set(row.orderCode,(entry.byOrder.get(row.orderCode) ?? 0)+remaining);
@@ -842,7 +862,7 @@ async function updateSupplier(db,account,data) {
     throw new HttpError(422,'Hãy kiểm tra tên, số điện thoại và email nhà cung cấp.');
   }
   return saveRecord(db,'suppliers',{
-    code,name,contact:asText(data.contact),phone,email,address:asText(data.address,250),enabled:data.enabled ? 1 : 0,
+    code,name,contact:asText(data.contact),phone,email,address:asText(data.address,250),tax_code:asText(data.taxCode,20),enabled:data.enabled ? 1 : 0,
     demo_batch:current?.demo_batch ?? (typeof data.demoBatch === 'string' ? data.demoBatch : null)
   },current?.revision,account.username,current ? 'Cập nhật nhà cung cấp' : 'Thêm nhà cung cấp');
 }
@@ -869,12 +889,13 @@ const goodsReceiptList = db => docList(db,'goods_receipts','goods_receipt_lines'
 
 async function updateGoodsReceipt(db,account,directory,data) {
   requireRole(account,'warehouse');
-  const code = data.create ? 'PN-' + crypto.randomUUID().slice(0,12).toUpperCase() : asCode(data.code);
+  const code = data.create ? (data.importCode ? asCode(data.importCode) : 'PN-' + crypto.randomUUID().slice(0,12).toUpperCase()) : asCode(data.code);
   const current = data.create ? null : await lookupReceipt(db,code);
+  if (data.create && data.importCode && await lookupReceipt(db,code)) throw new HttpError(409,'Mã phiếu nhập đã tồn tại.');
   if (!current && !data.create) throw new HttpError(404,'Không tìm thấy phiếu nhập.');
   if (current && current.status !== 'draft') throw new HttpError(422,'Chỉ có thể sửa phiếu nhập khi còn ở trạng thái Nháp.');
   verifiedRevision(current,data);
-  if (!allowedWarehouse(data.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
+  if (!allowedWarehouse(directory,data.warehouse,current?.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
   const supplier = await db.prepare('SELECT * FROM suppliers WHERE code=?').bind(asText(data.supplier,30).toUpperCase()).first();
   if (!supplier || (!supplier.enabled && current?.supplier !== supplier.code)) throw new HttpError(422,'Nhà cung cấp cần tồn tại và đang hoạt động.');
   if (!validDate(data.receivedDate)) throw new HttpError(422,'Ngày nhập không hợp lệ.');
@@ -967,9 +988,9 @@ async function lookupIssue(db,code) {
 }
 const goodsIssueList = db => docList(db,'goods_issues','goods_issue_lines','issue_code','issued_date');
 
-async function validateIssueLines(db,warehouse,orderCode,rawLines) {
+async function validateIssueLines(db,directory,warehouse,orderCode,rawLines) {
   const remaining = orderCode ? await orderRemainingBySku(db,orderCode) : null;
-  const held = await heldBySku(db);
+  const held = await heldBySku(db,directory);
   const skus = rawLines.map(line => line.sku);
   const balances = skus.length ? await dbRows(db,'SELECT sku,qty FROM inventory_balance WHERE warehouse=? AND sku IN (' +
     skus.map(() => '?').join(',') + ')',warehouse,...skus) : [];
@@ -986,12 +1007,13 @@ async function validateIssueLines(db,warehouse,orderCode,rawLines) {
 
 async function updateGoodsIssue(db,account,directory,data) {
   requireRole(account,'warehouse');
-  const code = data.create ? 'PX-' + crypto.randomUUID().slice(0,12).toUpperCase() : asCode(data.code);
+  const code = data.create ? (data.importCode ? asCode(data.importCode) : 'PX-' + crypto.randomUUID().slice(0,12).toUpperCase()) : asCode(data.code);
   const current = data.create ? null : await lookupIssue(db,code);
+  if (data.create && data.importCode && await lookupIssue(db,code)) throw new HttpError(409,'Mã phiếu xuất đã tồn tại.');
   if (!current && !data.create) throw new HttpError(404,'Không tìm thấy phiếu xuất.');
   if (current && current.status !== 'draft') throw new HttpError(422,'Chỉ có thể sửa phiếu xuất khi còn ở trạng thái Nháp.');
   verifiedRevision(current,data);
-  if (!allowedWarehouse(data.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
+  if (!allowedWarehouse(directory,data.warehouse,current?.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
   const orderCode = asText(data.orderCode,30).toUpperCase() || null;
   if (orderCode) {
     const order = await lookupOrder(db,orderCode);
@@ -1009,7 +1031,7 @@ async function updateGoodsIssue(db,account,directory,data) {
     used.add(sku);
     return {sku,qty:asInteger(line.qty,1,100000)};
   });
-  await validateIssueLines(db,data.warehouse,orderCode,rawLines);
+  await validateIssueLines(db,directory,data.warehouse,orderCode,rawLines);
   const note = asText(data.note,500);
   const revision = crypto.randomUUID();
   const statements = [];
@@ -1038,7 +1060,7 @@ async function confirmGoodsIssue(db,account,directory,data) {
   if (!current) throw new HttpError(404,'Không tìm thấy phiếu xuất.');
   if (current.status !== 'draft') throw new HttpError(422,'Phiếu xuất đã được xác nhận hoặc đã hủy.');
   verifiedRevision(current,data);
-  await validateIssueLines(db,current.warehouse,current.order_code,current.lines.map(line => ({sku:line.sku,qty:line.qty})));
+  await validateIssueLines(db,directory,current.warehouse,current.order_code,current.lines.map(line => ({sku:line.sku,qty:line.qty})));
   const revision = crypto.randomUUID();
   const [lockResult] = await db.batch([db.prepare(
     "UPDATE goods_issues SET status='confirmed',confirmed_by=?,confirmed_at=?,revision=? WHERE code=? AND revision=? AND status='draft'"
@@ -1107,12 +1129,13 @@ const stocktakingList = db => docList(db,'stocktakings','stocktaking_lines','sto
 
 async function updateStocktaking(db,account,directory,data) {
   requireRole(account,'warehouse');
-  const code = data.create ? 'KK-' + crypto.randomUUID().slice(0,12).toUpperCase() : asCode(data.code);
+  const code = data.create ? (data.importCode ? asCode(data.importCode) : 'KK-' + crypto.randomUUID().slice(0,12).toUpperCase()) : asCode(data.code);
   const current = data.create ? null : await lookupStocktaking(db,code);
+  if (data.create && data.importCode && await lookupStocktaking(db,code)) throw new HttpError(409,'Mã phiếu kiểm kê đã tồn tại.');
   if (!current && !data.create) throw new HttpError(404,'Không tìm thấy phiếu kiểm kê.');
   if (current && current.status !== 'draft') throw new HttpError(422,'Chỉ có thể sửa phiếu kiểm kê khi còn ở trạng thái Nháp.');
   verifiedRevision(current,data);
-  if (!allowedWarehouse(data.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
+  if (!allowedWarehouse(directory,data.warehouse,current?.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
   if (!validDate(data.takenDate)) throw new HttpError(422,'Ngày kiểm kê không hợp lệ.');
   if (!Array.isArray(data.lines) || data.lines.length < 1 || data.lines.length > 100) throw new HttpError(422,'Phiếu kiểm kê cần ít nhất một dòng sản phẩm.');
   const used = new Set();
@@ -1199,7 +1222,7 @@ async function cancelStocktaking(db,account,data) {
 
 async function saveMinLevel(db,account,directory,data) {
   requireRole(account,'manager','warehouse');
-  if (!allowedWarehouse(data.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
+  if (!allowedWarehouse(directory,data.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
   const sku = asCode(data.sku);
   if (!directory.productMap.get(sku)) throw new HttpError(422,'SKU không tồn tại trong danh mục sản phẩm.');
   const minQty = asInteger(data.minQty,0,10000000);
@@ -1272,7 +1295,7 @@ async function openingBalanceStatements(db,account,directory,warehouse,asOfDate,
 }
 async function saveOpeningBalance(db,account,directory,data) {
   requireRole(account,'warehouse');
-  if (!allowedWarehouse(data.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
+  if (!allowedWarehouse(directory,data.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
   if (!validDate(data.asOfDate)) throw new HttpError(422,'Ngày ghi nhận không hợp lệ.');
   if (!Array.isArray(data.lines) || data.lines.length < 1 || data.lines.length > 200) throw new HttpError(422,'Cần ít nhất một dòng tồn đầu kỳ.');
   const existing = await dbRows(db,'SELECT sku FROM opening_balances WHERE warehouse=?',data.warehouse);
@@ -1314,7 +1337,7 @@ function parseOpeningBalanceCsv(csv) {
 }
 async function previewOpeningBalanceImport(db,account,directory,warehouse,asOfDate,csv) {
   requireRole(account,'warehouse');
-  if (!allowedWarehouse(warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
+  if (!allowedWarehouse(directory,warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
   if (!validDate(asOfDate)) throw new HttpError(422,'Ngày chốt tồn kho ban đầu không hợp lệ.');
   const rawLines = parseOpeningBalanceCsv(csv);
   const existing = await dbRows(db,'SELECT sku FROM opening_balances WHERE warehouse=?',warehouse);
@@ -1335,12 +1358,438 @@ async function commitOpeningBalanceImport(db,account,directory,warehouse,asOfDat
   return {...preview,importId};
 }
 
+function classifyOpeningImportRow(directory,existingKeys,seenKeys,raw) {
+  const warehouseCode = String(raw.warehousecode ?? '').trim().toUpperCase();
+  const sku = String(raw.sku ?? '').trim().toUpperCase();
+  const base = {line:raw.line,code:warehouseCode+'|'+sku,status:'invalid',message:''};
+  if (!warehouseCode || !allowedWarehouse(directory,warehouseCode)) return {...base,message:'Dòng '+raw.line+': mã kho '+warehouseCode+' không hợp lệ.'};
+  if (!sku || !isCode(sku)) return {...base,message:'Dòng '+raw.line+': thiếu SKU hoặc SKU không hợp lệ.'};
+  const product = directory.productMap.get(sku);
+  if (!product) return {...base,message:'Dòng '+raw.line+': SKU '+sku+' không tồn tại trong danh mục sản phẩm.'};
+  const key = warehouseCode+'|'+sku;
+  if (seenKeys.has(key)) return {...base,message:'Dòng '+raw.line+': cặp kho/SKU '+key+' bị trùng trong tệp.'};
+  if (existingKeys.has(key)) return {...base,message:'Dòng '+raw.line+': SKU '+sku+' đã có tồn đầu kỳ tại kho '+warehouseCode+'. Hãy dùng Kiểm kê để điều chỉnh.'};
+  const qty = Number(raw.openingquantity);
+  if (raw.openingquantity === '' || raw.openingquantity === null || raw.openingquantity === undefined || !Number.isSafeInteger(qty) || qty < 0 || qty > 10000000) {
+    return {...base,message:'Dòng '+raw.line+': OpeningQuantity của SKU '+sku+' phải là số nguyên không âm.'};
+  }
+  let unitCost = null;
+  if (raw.unitcost !== '' && raw.unitcost !== null && raw.unitcost !== undefined) {
+    const cost = Number(raw.unitcost);
+    if (!Number.isSafeInteger(cost) || cost < 0 || cost > 100000000) return {...base,message:'Dòng '+raw.line+': UnitCost của SKU '+sku+' không hợp lệ.'};
+    unitCost = cost;
+  }
+  if (raw.openingvalue !== '' && raw.openingvalue !== null && raw.openingvalue !== undefined && unitCost !== null) {
+    const value = Number(raw.openingvalue);
+    const expected = qty * unitCost;
+    if (!Number.isSafeInteger(value) || value !== expected) {
+      return {...base,message:'Dòng '+raw.line+': OpeningValue của SKU '+sku+' ('+raw.openingvalue+') không khớp OpeningQuantity×UnitCost = '+expected+'.'};
+    }
+  }
+  if (!validDate(raw.stockdate)) return {...base,message:'Dòng '+raw.line+': StockDate của SKU '+sku+' không hợp lệ (định dạng YYYY-MM-DD).'};
+  seenKeys.add(key);
+  return {line:raw.line,code:key,status:'valid',message:'',warehouseCode,sku,qty,unitCost,asOfDate:raw.stockdate};
+}
+const openingImportBatchKeys = ['warehousecode','sku','productname','unit','openingquantity','unitcost','openingvalue','stockdate'];
+async function previewOpeningImportBatch(db,account,directory,csv) {
+  requireRole(account,'warehouse');
+  const rawRows = parseAliasedSheet(csv,openingImportBatchKeys,['warehousecode','sku','openingquantity','stockdate'],new Map(),1000);
+  const existing = await dbRows(db,'SELECT warehouse,sku FROM opening_balances');
+  const existingKeys = new Set(existing.map(row => row.warehouse+'|'+row.sku));
+  const seen = new Set();
+  const rows = rawRows.map(raw => classifyOpeningImportRow(directory,existingKeys,seen,raw));
+  return {...importRowSummary(rows),rows};
+}
+async function commitOpeningImportBatch(db,account,directory,filename,csv) {
+  const preview = await previewOpeningImportBatch(db,account,directory,csv);
+  if (preview.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',failedImportDetails(preview));
+  const statements = [];
+  for (const row of preview.rows) {
+    const id = crypto.randomUUID();
+    statements.push(ensureLegacyProduct(db,row.sku,directory.productMap.get(row.sku)));
+    statements.push(db.prepare(`INSERT INTO opening_balances(id,warehouse,sku,qty,unit_cost,as_of_date,source,entered_by,entered_at,note,import_id,demo_batch)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,row.warehouseCode,row.sku,row.qty,row.unitCost,row.asOfDate,'excel_import',account.username,nowIso(),'',null,null));
+    if (row.qty > 0) {
+      pushStockMovement(db,statements,{warehouse:row.warehouseCode,sku:row.sku,direction:'in',qty:row.qty,
+        reason:'opening_balance',refTable:'opening_balances',refCode:id,actor:account.username,demoBatch:null});
+    }
+  }
+  statements.push(auditRow(db,account.username,'Nhập tồn đầu kỳ nhiều kho từ Excel',filename,preview.valid+'/'+preview.total+' dòng'));
+  await db.batch(statements);
+  return preview;
+}
+
+function stripDiacritics(text) {
+  return text.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/đ/g,'d').replace(/Đ/g,'D');
+}
+function normalizeImportText(value) {
+  return stripDiacritics(String(value ?? '').trim().toLowerCase());
+}
+function isActiveStatusText(value) {
+  const normalized = normalizeImportText(value);
+  return normalized === '' || normalized === 'hoat dong';
+}
+function isConfirmedDocStatus(value) {
+  return normalizeImportText(value) === 'da xac nhan';
+}
+function isDraftDocStatus(value) {
+  const normalized = normalizeImportText(value);
+  return normalized === '' || normalized === 'nhap';
+}
+function parseAliasedSheet(csv,keys,requiredKeys,aliasMap,maxRowCount) {
+  const [header, ...records] = parseCsv(csv);
+  const columns = header.cells.map(label => {
+    const normalized = label.toLowerCase().replace(/[^a-z0-9]/g,'');
+    return aliasMap.get(normalized) ?? normalized;
+  });
+  const missing = requiredKeys.filter(key => !columns.includes(key));
+  if (missing.length) throw new HttpError(422,'Tệp thiếu cột bắt buộc: '+missing.join(', ')+'.');
+  if (records.length > maxRowCount) throw new HttpError(422,'Tệp vượt quá '+maxRowCount+' dòng cho phép.');
+  return records.map(record => {
+    const row = {line:record.line};
+    for (const key of keys) {
+      const index = columns.indexOf(key);
+      row[key] = index>=0 ? record.cells[index] ?? '' : '';
+    }
+    return row;
+  });
+}
+function groupDetailRows(detailRows,codeKey) {
+  const map = new Map();
+  for (const row of detailRows) {
+    const code = String(row[codeKey] ?? '').trim().toUpperCase();
+    const list = map.get(code) ?? [];
+    list.push(row);
+    map.set(code,list);
+  }
+  return map;
+}
+function importRowSummary(rows) {
+  const valid = rows.filter(row => row.status === 'valid').length;
+  return {total:rows.length,valid,needsFix:rows.length-valid};
+}
+function failedImportDetails(preview) {
+  return preview.rows.filter(row => row.status !== 'valid').slice(0,15).map(row => row.message);
+}
+
+function classifyWarehouseImportRow(existingCodes,seenCodes,raw) {
+  const code = String(raw.warehousecode ?? '').trim().toUpperCase();
+  const base = {line:raw.line,code,status:'invalid',message:''};
+  if (!code || !isCode(code)) return {...base,message:'Dòng '+raw.line+': thiếu mã kho hoặc mã kho không hợp lệ.'};
+  const name = cleanOpeningText(raw.warehousename,120);
+  if (!name) return {...base,message:'Dòng '+raw.line+': thiếu tên kho.'};
+  if (seenCodes.has(code)) return {...base,message:'Mã kho '+code+' bị trùng trong tệp.'};
+  const normalizedStatus = normalizeImportText(raw.status);
+  if (normalizedStatus && normalizedStatus !== 'hoat dong' && normalizedStatus !== 'ngung hoat dong') {
+    return {...base,message:'Trạng thái của kho '+code+' không hợp lệ. Dùng "Hoạt động" hoặc "Ngừng hoạt động".'};
+  }
+  seenCodes.add(code);
+  return {line:raw.line,code,status:'valid',message:'',name,address:cleanOpeningText(raw.address,250),
+    description:cleanOpeningText(raw.description,250),enabled:isActiveStatusText(raw.status)?1:0,isNew:!existingCodes.has(code)};
+}
+const warehouseImportKeys = ['warehousecode','warehousename','address','description','status'];
+async function previewWarehouseDirectoryImport(db,account,directory,csv) {
+  requireRole(account,'warehouse');
+  const rawRows = parseAliasedSheet(csv,warehouseImportKeys,['warehousecode','warehousename'],new Map(),500);
+  const existingCodes = new Set(directory.warehouseMap.keys());
+  const seen = new Set();
+  const rows = rawRows.map(raw => classifyWarehouseImportRow(existingCodes,seen,raw));
+  return {...importRowSummary(rows),rows};
+}
+async function commitWarehouseDirectoryImport(db,account,directory,filename,csv) {
+  const preview = await previewWarehouseDirectoryImport(db,account,directory,csv);
+  if (preview.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',failedImportDetails(preview));
+  for (const row of preview.rows) {
+    const current = row.isNew ? null : directory.warehouseMap.get(row.code);
+    try {
+      await updateWarehouse(db,account,directory,{
+        code:row.code,name:row.name,branch:current?.branch ?? 'BAC',address:row.address,description:row.description,
+        enabled:!!row.enabled,revision:current?.revision ?? '',create:row.isNew
+      });
+    } catch (error) {
+      if (error instanceof HttpError) throw new HttpError(error.status,'Kho '+row.code+': '+error.message,error.details);
+      throw error;
+    }
+  }
+  await db.batch([auditRow(db,account.username,'Nhập danh mục kho từ Excel',filename,preview.valid+'/'+preview.total+' dòng')]);
+  return preview;
+}
+
+function classifySupplierImportRow(seenCodes,raw) {
+  const code = String(raw.suppliercode ?? '').trim().toUpperCase();
+  const base = {line:raw.line,code,status:'invalid',message:''};
+  if (!code || !isCode(code)) return {...base,message:'Dòng '+raw.line+': thiếu mã nhà cung cấp hoặc mã không hợp lệ.'};
+  const name = cleanOpeningText(raw.suppliername,120);
+  if (!name) return {...base,message:'Dòng '+raw.line+': thiếu tên nhà cung cấp.'};
+  if (seenCodes.has(code)) return {...base,message:'Mã nhà cung cấp '+code+' bị trùng trong tệp.'};
+  const phone = cleanOpeningText(raw.phone,32);
+  if (phone && !/^[+\d() .-]{7,32}$/.test(phone)) return {...base,message:'Số điện thoại của nhà cung cấp '+code+' không hợp lệ.'};
+  const normalizedStatus = normalizeImportText(raw.status);
+  if (normalizedStatus && normalizedStatus !== 'hoat dong' && normalizedStatus !== 'ngung hoat dong') {
+    return {...base,message:'Trạng thái của nhà cung cấp '+code+' không hợp lệ. Dùng "Hoạt động" hoặc "Ngừng hoạt động".'};
+  }
+  seenCodes.add(code);
+  return {line:raw.line,code,status:'valid',message:'',name,taxCode:cleanOpeningText(raw.taxcode,20),phone,
+    address:cleanOpeningText(raw.address,250),contact:cleanOpeningText(raw.contactperson,120),enabled:isActiveStatusText(raw.status)?1:0};
+}
+const supplierImportKeys = ['suppliercode','suppliername','taxcode','phone','address','contactperson','status'];
+async function previewSupplierImport(db,account,directory,csv) {
+  requireRole(account,'warehouse');
+  const rawRows = parseAliasedSheet(csv,supplierImportKeys,['suppliercode','suppliername'],new Map(),500);
+  const seen = new Set();
+  const rows = rawRows.map(raw => classifySupplierImportRow(seen,raw));
+  return {...importRowSummary(rows),rows};
+}
+async function commitSupplierImport(db,account,directory,filename,csv) {
+  const preview = await previewSupplierImport(db,account,directory,csv);
+  if (preview.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',failedImportDetails(preview));
+  for (const row of preview.rows) {
+    const current = await db.prepare('SELECT * FROM suppliers WHERE code=?').bind(row.code).first();
+    try {
+      await updateSupplier(db,account,{
+        code:row.code,name:row.name,contact:row.contact,phone:row.phone,email:current?.email ?? '',address:row.address,
+        taxCode:row.taxCode,enabled:!!row.enabled,revision:current?.revision ?? '',create:!current
+      });
+    } catch (error) {
+      if (error instanceof HttpError) throw new HttpError(error.status,'Nhà cung cấp '+row.code+': '+error.message,error.details);
+      throw error;
+    }
+  }
+  await db.batch([auditRow(db,account.username,'Nhập nhà cung cấp từ Excel',filename,preview.valid+'/'+preview.total+' dòng')]);
+  return preview;
+}
+
+function classifyReceiptImportRow(directory,existingCodes,existingSupplierCodes,seenCodes,header,lines) {
+  const code = String(header.receiptcode ?? '').trim().toUpperCase();
+  const base = {line:header.line,code,status:'invalid',message:''};
+  if (!code || !isCode(code)) return {...base,message:'Dòng '+header.line+': thiếu mã phiếu nhập hoặc mã không hợp lệ.'};
+  if (seenCodes.has(code)) return {...base,message:'Mã phiếu nhập '+code+' bị trùng trong tệp.'};
+  if (existingCodes.has(code)) return {...base,message:'Mã phiếu nhập '+code+' đã tồn tại trong hệ thống.'};
+  if (!validDate(header.receiptdate)) return {...base,message:'Phiếu '+code+': ngày nhập không hợp lệ (định dạng YYYY-MM-DD).'};
+  const supplierCode = String(header.suppliercode ?? '').trim().toUpperCase();
+  if (!existingSupplierCodes.has(supplierCode)) return {...base,message:'Phiếu '+code+': mã nhà cung cấp '+supplierCode+' không tồn tại hoặc đang ngừng hoạt động.'};
+  const warehouseCode = String(header.warehousecode ?? '').trim().toUpperCase();
+  if (!allowedWarehouse(directory,warehouseCode)) return {...base,message:'Phiếu '+code+': mã kho '+warehouseCode+' không hợp lệ.'};
+  const confirmed = isConfirmedDocStatus(header.status);
+  if (!confirmed && !isDraftDocStatus(header.status)) return {...base,message:'Phiếu '+code+': Status phải là "Đã xác nhận" hoặc "Nháp".'};
+  if (!lines.length) return {...base,message:'Phiếu '+code+': không có dòng chi tiết (Receipt_Detail).'};
+  if (lines.length > 40) return {...base,message:'Phiếu '+code+': tối đa 40 dòng chi tiết.'};
+  const usedSkus = new Set();
+  const builtLines = [];
+  for (const line of lines) {
+    const sku = String(line.sku ?? '').trim().toUpperCase();
+    if (!directory.productMap.get(sku)) return {...base,message:'Phiếu '+code+': SKU '+sku+' không tồn tại trong danh mục sản phẩm.'};
+    if (usedSkus.has(sku)) return {...base,message:'Phiếu '+code+': SKU '+sku+' bị trùng dòng.'};
+    usedSkus.add(sku);
+    const qty = Number(line.quantity);
+    if (!Number.isSafeInteger(qty) || qty < 1 || qty > 100000) return {...base,message:'Phiếu '+code+': số lượng của SKU '+sku+' không hợp lệ.'};
+    let unitCost = null;
+    if (line.unitcost !== '' && line.unitcost !== undefined && line.unitcost !== null) {
+      const cost = Number(line.unitcost);
+      if (!Number.isSafeInteger(cost) || cost < 0 || cost > 100000000) return {...base,message:'Phiếu '+code+': đơn giá của SKU '+sku+' không hợp lệ.'};
+      unitCost = cost;
+    }
+    if (line.amount !== '' && line.amount !== undefined && line.amount !== null && unitCost !== null) {
+      const amount = Number(line.amount);
+      const expected = qty * unitCost;
+      if (!Number.isSafeInteger(amount) || amount !== expected) {
+        return {...base,message:'Phiếu '+code+': Amount của SKU '+sku+' ('+line.amount+') không khớp Quantity×UnitCost = '+expected+'.'};
+      }
+    }
+    builtLines.push({sku,qtyExpected:qty,unitCost});
+  }
+  seenCodes.add(code);
+  return {line:header.line,code,status:'valid',message:'',receiptDate:header.receiptdate,supplierCode,warehouseCode,
+    createdBy:cleanOpeningText(header.createdby,60),note:cleanOpeningText(header.note,480),confirmed,lines:builtLines};
+}
+const receiptHeaderKeys = ['receiptcode','receiptdate','suppliercode','warehousecode','createdby','status','note'];
+const receiptDetailKeys = ['receiptcode','sku','productname','unit','quantity','unitcost','amount'];
+async function previewReceiptImport(db,account,directory,headerCsv,detailCsv) {
+  requireRole(account,'warehouse');
+  const headerRows = parseAliasedSheet(headerCsv,receiptHeaderKeys,['receiptcode','receiptdate','suppliercode','warehousecode'],new Map(),200);
+  const detailRows = parseAliasedSheet(detailCsv,receiptDetailKeys,['receiptcode','sku','quantity'],new Map(),2000);
+  const linesByCode = groupDetailRows(detailRows,'receiptcode');
+  const [existing,suppliers] = await Promise.all([
+    dbRows(db,'SELECT code FROM goods_receipts'), dbRows(db,'SELECT code FROM suppliers WHERE enabled=1')
+  ]);
+  const existingCodes = new Set(existing.map(row => row.code));
+  const existingSupplierCodes = new Set(suppliers.map(row => row.code));
+  const seen = new Set();
+  const rows = headerRows.map(header => classifyReceiptImportRow(directory,existingCodes,existingSupplierCodes,seen,header,
+    linesByCode.get(String(header.receiptcode ?? '').trim().toUpperCase()) ?? []));
+  return {...importRowSummary(rows),rows};
+}
+async function commitReceiptImport(db,account,directory,filename,headerCsv,detailCsv) {
+  const preview = await previewReceiptImport(db,account,directory,headerCsv,detailCsv);
+  if (preview.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',failedImportDetails(preview));
+  for (const row of preview.rows) {
+    try {
+      await updateGoodsReceipt(db,account,directory,{
+        create:true,importCode:row.code,warehouse:row.warehouseCode,supplier:row.supplierCode,receivedDate:row.receiptDate,
+        note:(row.note?row.note+' ':'')+(row.createdBy?'(Người tạo trong tệp: '+row.createdBy+')':''),
+        lines:row.lines.map(line => ({sku:line.sku,qtyExpected:line.qtyExpected,unitCost:line.unitCost}))
+      });
+      if (row.confirmed) {
+        const saved = await lookupReceipt(db,row.code);
+        await confirmGoodsReceipt(db,account,directory,{code:row.code,revision:saved.revision});
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw new HttpError(error.status,'Phiếu '+row.code+': '+error.message,error.details);
+      throw error;
+    }
+  }
+  await db.batch([auditRow(db,account.username,'Nhập phiếu nhập kho từ Excel',filename,preview.valid+'/'+preview.total+' phiếu')]);
+  return preview;
+}
+
+function classifyIssueImportRow(directory,existingCodes,seenCodes,header,lines) {
+  const code = String(header.issuecode ?? '').trim().toUpperCase();
+  const base = {line:header.line,code,status:'invalid',message:''};
+  if (!code || !isCode(code)) return {...base,message:'Dòng '+header.line+': thiếu mã phiếu xuất hoặc mã không hợp lệ.'};
+  if (seenCodes.has(code)) return {...base,message:'Mã phiếu xuất '+code+' bị trùng trong tệp.'};
+  if (existingCodes.has(code)) return {...base,message:'Mã phiếu xuất '+code+' đã tồn tại trong hệ thống.'};
+  if (!validDate(header.issuedate)) return {...base,message:'Phiếu '+code+': ngày xuất không hợp lệ (định dạng YYYY-MM-DD).'};
+  const warehouseCode = String(header.warehousecode ?? '').trim().toUpperCase();
+  if (!allowedWarehouse(directory,warehouseCode)) return {...base,message:'Phiếu '+code+': mã kho '+warehouseCode+' không hợp lệ.'};
+  const orderCode = String(header.salesordercode ?? '').trim().toUpperCase() || null;
+  const confirmed = isConfirmedDocStatus(header.status);
+  if (!confirmed && !isDraftDocStatus(header.status)) return {...base,message:'Phiếu '+code+': Status phải là "Đã xác nhận" hoặc "Nháp".'};
+  if (!lines.length) return {...base,message:'Phiếu '+code+': không có dòng chi tiết (Issue_Detail).'};
+  if (lines.length > 40) return {...base,message:'Phiếu '+code+': tối đa 40 dòng chi tiết.'};
+  const usedSkus = new Set();
+  const builtLines = [];
+  for (const line of lines) {
+    const sku = String(line.sku ?? '').trim().toUpperCase();
+    if (!directory.productMap.get(sku)) return {...base,message:'Phiếu '+code+': SKU '+sku+' không tồn tại trong danh mục sản phẩm.'};
+    if (usedSkus.has(sku)) return {...base,message:'Phiếu '+code+': SKU '+sku+' bị trùng dòng.'};
+    usedSkus.add(sku);
+    const qty = Number(line.quantity);
+    if (!Number.isSafeInteger(qty) || qty < 1 || qty > 100000) return {...base,message:'Phiếu '+code+': số lượng của SKU '+sku+' không hợp lệ.'};
+    builtLines.push({sku,qty});
+  }
+  seenCodes.add(code);
+  return {line:header.line,code,status:'valid',message:'',issuedDate:header.issuedate,warehouseCode,orderCode,
+    createdBy:cleanOpeningText(header.createdby,60),note:cleanOpeningText(header.note,480),confirmed,lines:builtLines};
+}
+const issueHeaderKeys = ['issuecode','issuedate','warehousecode','salesordercode','createdby','status','note'];
+const issueDetailKeys = ['issuecode','sku','productname','unit','quantity','note'];
+async function previewIssueImport(db,account,directory,headerCsv,detailCsv) {
+  requireRole(account,'warehouse');
+  const headerRows = parseAliasedSheet(headerCsv,issueHeaderKeys,['issuecode','issuedate','warehousecode'],new Map(),200);
+  const detailRows = parseAliasedSheet(detailCsv,issueDetailKeys,['issuecode','sku','quantity'],new Map(),2000);
+  const linesByCode = groupDetailRows(detailRows,'issuecode');
+  const existing = await dbRows(db,'SELECT code FROM goods_issues');
+  const existingCodes = new Set(existing.map(row => row.code));
+  const seen = new Set();
+  const rows = headerRows.map(header => classifyIssueImportRow(directory,existingCodes,seen,header,
+    linesByCode.get(String(header.issuecode ?? '').trim().toUpperCase()) ?? []));
+  return {...importRowSummary(rows),rows};
+}
+async function commitIssueImport(db,account,directory,filename,headerCsv,detailCsv) {
+  const preview = await previewIssueImport(db,account,directory,headerCsv,detailCsv);
+  if (preview.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',failedImportDetails(preview));
+  for (const row of preview.rows) {
+    try {
+      let effectiveOrderCode = null;
+      let orderNote = '';
+      if (row.orderCode) {
+        const order = await lookupOrder(db,row.orderCode);
+        const valid = order && order.revision !== '' && ['confirmed','processing','partially_delivered'].includes(order.status) &&
+          canSeeCustomer(account,directory.customerMap.get(order.customer));
+        if (valid) effectiveOrderCode = row.orderCode;
+        else orderNote = ' (Mã đơn hàng bán trong tệp: '+row.orderCode+' — không khớp đơn hàng thật đang mở trong hệ thống, chỉ lưu tham khảo.)';
+      }
+      await updateGoodsIssue(db,account,directory,{
+        create:true,importCode:row.code,warehouse:row.warehouseCode,orderCode:effectiveOrderCode,issuedDate:row.issuedDate,
+        note:(row.note?row.note+' ':'')+(row.createdBy?'(Người tạo trong tệp: '+row.createdBy+')':'')+orderNote,
+        lines:row.lines
+      });
+      if (row.confirmed) {
+        const saved = await lookupIssue(db,row.code);
+        await confirmGoodsIssue(db,account,directory,{code:row.code,revision:saved.revision});
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw new HttpError(error.status,'Phiếu '+row.code+': '+error.message,error.details);
+      throw error;
+    }
+  }
+  await db.batch([auditRow(db,account.username,'Nhập phiếu xuất kho từ Excel',filename,preview.valid+'/'+preview.total+' phiếu')]);
+  return preview;
+}
+
+function classifyStocktakingImportRow(directory,existingCodes,seenCodes,header,lines) {
+  const code = String(header.stocktakingcode ?? '').trim().toUpperCase();
+  const base = {line:header.line,code,status:'invalid',message:''};
+  if (!code || !isCode(code)) return {...base,message:'Dòng '+header.line+': thiếu mã phiếu kiểm kê hoặc mã không hợp lệ.'};
+  if (seenCodes.has(code)) return {...base,message:'Mã phiếu kiểm kê '+code+' bị trùng trong tệp.'};
+  if (existingCodes.has(code)) return {...base,message:'Mã phiếu kiểm kê '+code+' đã tồn tại trong hệ thống.'};
+  if (!validDate(header.stocktakingdate)) return {...base,message:'Phiếu '+code+': ngày kiểm kê không hợp lệ (định dạng YYYY-MM-DD).'};
+  const warehouseCode = String(header.warehousecode ?? '').trim().toUpperCase();
+  if (!allowedWarehouse(directory,warehouseCode)) return {...base,message:'Phiếu '+code+': mã kho '+warehouseCode+' không hợp lệ.'};
+  const confirmed = isConfirmedDocStatus(header.status);
+  if (!confirmed && !isDraftDocStatus(header.status)) return {...base,message:'Phiếu '+code+': Status phải là "Đã xác nhận" hoặc "Nháp".'};
+  if (!lines.length) return {...base,message:'Phiếu '+code+': không có dòng chi tiết (Stocktaking_Detail).'};
+  if (lines.length > 100) return {...base,message:'Phiếu '+code+': tối đa 100 dòng chi tiết.'};
+  const usedSkus = new Set();
+  const builtLines = [];
+  for (const line of lines) {
+    const sku = String(line.sku ?? '').trim().toUpperCase();
+    if (!directory.productMap.get(sku)) return {...base,message:'Phiếu '+code+': SKU '+sku+' không tồn tại trong danh mục sản phẩm.'};
+    if (usedSkus.has(sku)) return {...base,message:'Phiếu '+code+': SKU '+sku+' bị trùng dòng.'};
+    usedSkus.add(sku);
+    const actual = Number(line.actualquantity);
+    if (!Number.isSafeInteger(actual) || actual < 0 || actual > 10000000) return {...base,message:'Phiếu '+code+': số lượng thực tế của SKU '+sku+' không hợp lệ.'};
+    builtLines.push({sku,actualQty:actual,reason:cleanOpeningText(line.reason,250)});
+  }
+  seenCodes.add(code);
+  return {line:header.line,code,status:'valid',message:'',takenDate:header.stocktakingdate,warehouseCode,
+    createdBy:cleanOpeningText(header.createdby,60),note:cleanOpeningText(header.note,480),confirmed,lines:builtLines};
+}
+const stocktakingHeaderKeys = ['stocktakingcode','stocktakingdate','warehousecode','createdby','status','note'];
+const stocktakingDetailKeys = ['stocktakingcode','sku','systemquantity','actualquantity','difference','reason'];
+async function previewStocktakingImport(db,account,directory,headerCsv,detailCsv) {
+  requireRole(account,'warehouse');
+  const headerRows = parseAliasedSheet(headerCsv,stocktakingHeaderKeys,['stocktakingcode','stocktakingdate','warehousecode'],new Map(),200);
+  const detailRows = parseAliasedSheet(detailCsv,stocktakingDetailKeys,['stocktakingcode','sku','actualquantity'],new Map(),2000);
+  const linesByCode = groupDetailRows(detailRows,'stocktakingcode');
+  const existing = await dbRows(db,'SELECT code FROM stocktakings');
+  const existingCodes = new Set(existing.map(row => row.code));
+  const seen = new Set();
+  const rows = headerRows.map(header => classifyStocktakingImportRow(directory,existingCodes,seen,header,
+    linesByCode.get(String(header.stocktakingcode ?? '').trim().toUpperCase()) ?? []));
+  return {...importRowSummary(rows),rows};
+}
+async function commitStocktakingImport(db,account,directory,filename,headerCsv,detailCsv) {
+  const preview = await previewStocktakingImport(db,account,directory,headerCsv,detailCsv);
+  if (preview.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',failedImportDetails(preview));
+  for (const row of preview.rows) {
+    try {
+      await updateStocktaking(db,account,directory,{
+        create:true,importCode:row.code,warehouse:row.warehouseCode,takenDate:row.takenDate,
+        note:(row.note?row.note+' ':'')+(row.createdBy?'(Người tạo trong tệp: '+row.createdBy+')':''),
+        lines:row.lines.map(line => ({sku:line.sku,actualQty:line.actualQty,reason:line.reason}))
+      });
+      if (row.confirmed) {
+        const saved = await lookupStocktaking(db,row.code);
+        await confirmStocktaking(db,account,directory,{code:row.code,revision:saved.revision});
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw new HttpError(error.status,'Phiếu '+row.code+': '+error.message,error.details);
+      throw error;
+    }
+  }
+  await db.batch([auditRow(db,account.username,'Nhập phiếu kiểm kê từ Excel',filename,preview.valid+'/'+preview.total+' phiếu')]);
+  return preview;
+}
+
 async function generateWarehouseDemo(db,account,directory,data) {
   requireRole(account,'warehouse');
   const activeBatch = await db.prepare('SELECT id FROM warehouse_demo_batches ORDER BY created_at DESC LIMIT 1').first();
   if (activeBatch) throw new HttpError(422,'Đã có dữ liệu demo kho. Hãy xóa dữ liệu demo hiện tại trước khi tạo mới.');
   const products = [...directory.productMap.values()].filter(product => product.enabled && product.groupEnabled);
   if (products.length < 4) throw new HttpError(422,'Danh mục sản phẩm chưa có đủ SKU đang hoạt động để tạo dữ liệu demo.');
+  const activeWarehouses = [...directory.warehouseMap.values()].filter(item => item.enabled);
+  if (!activeWarehouses.length) throw new HttpError(422,'Cần có ít nhất một kho đang hoạt động để tạo dữ liệu demo.');
   const batchId = crypto.randomUUID();
   const asOfDate = validDate(data?.asOfDate) ? data.asOfDate : nowIso().slice(0,10);
   await db.prepare('INSERT INTO warehouse_demo_batches(id,created_by,created_at,note) VALUES (?,?,?,?)')
@@ -1351,7 +1800,7 @@ async function generateWarehouseDemo(db,account,directory,data) {
   const picks = products.slice(0,Math.min(10,products.length));
   for (let index = 0; index < picks.length; index++) {
     const product = picks[index];
-    const warehouse = warehouseList[index % warehouseList.length].code;
+    const warehouse = activeWarehouses[index % activeWarehouses.length].code;
     const receiptQty = 40 + (index % 5) * 10;
     const receiptCode = await updateGoodsReceipt(db,account,directory,{create:true,warehouse,supplier:supplierCode,receivedDate:asOfDate,
       note:'(Demo) Phiếu nhập mô phỏng',lines:[{sku:product.code,qtyExpected:receiptQty,unitCost:10000+index*1000}],demoBatch:batchId});
@@ -1422,7 +1871,7 @@ async function warehouseStockRows(db,directory) {
     dbRows(db,"SELECT warehouse,sku,direction,SUM(qty) AS qty FROM stock_movements WHERE reason<>'opening_balance' GROUP BY warehouse,sku,direction"),
     warehouseCostMap(db)
   ]);
-  const held = await heldBySku(db);
+  const held = await heldBySku(db,directory);
   const balanceMap = new Map(balances.map(row => [row.warehouse+'|'+row.sku,row]));
   const minMap = new Map(minLevels.map(row => [row.warehouse+'|'+row.sku,row]));
   const lastOutMap = new Map(lastOut.map(row => [row.warehouse+'|'+row.sku,row.last_out]));
@@ -1432,7 +1881,7 @@ async function warehouseStockRows(db,directory) {
   const today = nowIso().slice(0,10);
   const products = [...directory.productMap.values()].filter(product => product.enabled && product.groupEnabled);
   const rows = [];
-  for (const warehouse of warehouseList) {
+  for (const warehouse of directory.warehouseMap.values()) {
     for (const product of products) {
       const key = warehouse.code+'|'+product.code;
       if (!balanceMap.has(key) && !minMap.has(key) && !openingMap.has(key)) continue;

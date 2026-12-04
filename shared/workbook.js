@@ -46,23 +46,33 @@ function sheetColumn(index) {
   for (let i=index+1;i>0;i=Math.floor((i-1)/26)) result=String.fromCharCode(65+(i-1)%26)+result;
   return result;
 }
-function makeWorkbook(table) {
-  const head='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-  const rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-  const space='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
-  const pkg='http://schemas.openxmlformats.org/package/2006/relationships';
-  const sheet=table.map((row,i) => '<row r="'+(i+1)+'">'+row.map((value,j) => {
+function sheetRowsXml(table) {
+  return table.map((row,i) => '<row r="'+(i+1)+'">'+row.map((value,j) => {
     const address=sheetColumn(j)+(i+1);
     return typeof value === 'number' && Number.isFinite(value) ? '<c r="'+address+'"><v>'+value+'</v></c>' :
       '<c r="'+address+'" t="inlineStr"><is><t xml:space="preserve">'+xmlEsc(value)+'</t></is></c>';
   }).join('')+'</row>').join('');
-  return archiveXml({
-    '[Content_Types].xml':head+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+}
+function makeWorkbook(input) {
+  const head='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const space='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const pkg='http://schemas.openxmlformats.org/package/2006/relationships';
+  const multiSheet=Array.isArray(input) && input.length && !Array.isArray(input[0]) && typeof input[0] === 'object' && Array.isArray(input[0].rows);
+  const sheets=multiSheet ? input : [{name:'Dai Kinh Bac',rows:input}];
+  const files={
+    '[Content_Types].xml':head+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+
+      sheets.map((_,i) => '<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('')+'</Types>',
     '_rels/.rels':head+'<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-    'xl/workbook.xml':head+'<workbook xmlns="'+space+'" xmlns:r="'+rel+'"><sheets><sheet name="Dai Kinh Bac" sheetId="1" r:id="rId1"/></sheets></workbook>',
-    'xl/_rels/workbook.xml.rels':head+'<Relationships xmlns="'+pkg+'"><Relationship Id="rId1" Type="'+rel+'/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-    'xl/worksheets/sheet1.xml':head+'<worksheet xmlns="'+space+'"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>'+sheet+'</sheetData></worksheet>'
+    'xl/workbook.xml':head+'<workbook xmlns="'+space+'" xmlns:r="'+rel+'"><sheets>'+
+      sheets.map((item,i) => '<sheet name="'+xmlEsc(item.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join('')+'</sheets></workbook>',
+    'xl/_rels/workbook.xml.rels':head+'<Relationships xmlns="'+pkg+'">'+
+      sheets.map((_,i) => '<Relationship Id="rId'+(i+1)+'" Type="'+rel+'/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join('')+'</Relationships>'
+  };
+  sheets.forEach((item,i) => {
+    files['xl/worksheets/sheet'+(i+1)+'.xml']=head+'<worksheet xmlns="'+space+'"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>'+sheetRowsXml(item.rows)+'</sheetData></worksheet>';
   });
+  return archiveXml(files);
 }
 
 function attributes(value) {
@@ -127,19 +137,9 @@ function sheetDate(value,use1904) {
   if (days<1 || days>75000) return value;
   return new Date(Date.UTC(use1904?1904:1899,use1904?0:11,use1904?1:30)+days*86400000).toISOString().slice(0,10);
 }
-async function readWorkbook(input) {
-  const entries=zipEntries(input);
-  const [workbook,relations,shared]=await Promise.all(
-    ['xl/workbook.xml','xl/_rels/workbook.xml.rels','xl/sharedStrings.xml'].map(name => unarchiveXml(entries.get(name)))
-  );
-  const sheet=workbook.match(/<sheet\s([^>]*)\/?\s*>/)?.[1];
-  const rId=sheet ? attributes(sheet)['r:id'] : '';
-  const relation=[...relations.matchAll(/<Relationship\s([^>]*)\/?\s*>/g)].map(match => attributes(match[1])).find(item => item.Id===rId);
-  const path=relation?.Target?.replace(/^\//,'') ?? 'xl/worksheets/sheet1.xml';
-  const source=await unarchiveXml(entries.get(path.startsWith('xl/') ? path : 'xl/'+path));
-  if (!source) throw new Error('Không tìm thấy trang tính bán hàng.');
-  const strings=[...shared.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)].map(match => allText(match[1]));
-  const use1904=/date1904="(?:1|true)"/i.test(workbook);
+const dateHeadingNames=['ngayban','ngaydat','ngaydonhang','receiptdate','issuedate','stocktakingdate','stockdate'];
+function sheetXmlToCsv(source,strings,use1904) {
+  if (!source) return '';
   const table=[];
   let dateColumns=[];
   let width=0;
@@ -165,7 +165,7 @@ async function readWorkbook(input) {
     }
     if (!row.some(Boolean)) continue;
     if (!table.length) {
-      dateColumns=row.map((value,index) => ['ngayban','ngaydat','ngaydonhang'].includes(headingKey(value)) ? index : -1).filter(index => index>=0);
+      dateColumns=row.map((value,index) => dateHeadingNames.includes(headingKey(value)) ? index : -1).filter(index => index>=0);
       width=row.findLastIndex(Boolean)+1;
     }
     const limit=Math.max(width,row.findLastIndex(Boolean)+1);
@@ -173,4 +173,36 @@ async function readWorkbook(input) {
     if (table.length>1001) throw new Error('Mỗi tệp được nhập tối đa 1.000 dòng.');
   }
   return table.map(row => row.map(value => '"'+value.replaceAll('"','""')+'"').join(',')).join('\n');
+}
+async function workbookSheetList(entries) {
+  const [workbook,relations]=await Promise.all(['xl/workbook.xml','xl/_rels/workbook.xml.rels'].map(name => unarchiveXml(entries.get(name))));
+  const relationMap=new Map([...relations.matchAll(/<Relationship\s([^>]*)\/?\s*>/g)].map(match => attributes(match[1])).map(item => [item.Id,item.Target]));
+  const sheets=[...workbook.matchAll(/<sheet\s([^>]*)\/?\s*>/g)].map(match => attributes(match[1]));
+  const use1904=/date1904="(?:1|true)"/i.test(workbook);
+  return {use1904,sheets:sheets.map(sheet => {
+    const target=relationMap.get(sheet['r:id'])?.replace(/^\//,'') ?? '';
+    const path=target ? (target.startsWith('xl/') ? target : 'xl/'+target) : '';
+    return {name:sheet.name??'',path};
+  })};
+}
+async function readWorkbook(input) {
+  const entries=zipEntries(input);
+  const [{use1904,sheets},shared]=await Promise.all([workbookSheetList(entries),unarchiveXml(entries.get('xl/sharedStrings.xml'))]);
+  const path=sheets[0]?.path || 'xl/worksheets/sheet1.xml';
+  const source=await unarchiveXml(entries.get(path));
+  if (!source) throw new Error('Không tìm thấy trang tính bán hàng.');
+  const strings=[...shared.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)].map(match => allText(match[1]));
+  return sheetXmlToCsv(source,strings,use1904);
+}
+async function readWorkbookSheets(input) {
+  const entries=zipEntries(input);
+  const [{use1904,sheets},shared]=await Promise.all([workbookSheetList(entries),unarchiveXml(entries.get('xl/sharedStrings.xml'))]);
+  const strings=[...shared.matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)].map(match => allText(match[1]));
+  const result=new Map();
+  for (const sheet of sheets) {
+    if (!sheet.path) continue;
+    const source=await unarchiveXml(entries.get(sheet.path));
+    result.set(sheet.name,sheetXmlToCsv(source,strings,use1904));
+  }
+  return result;
 }

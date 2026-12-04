@@ -54,6 +54,7 @@ const navigation = {
   requests: {title:'Nhu cầu khách hàng',heading:'Quản lý nhu cầu khách hàng',caption:'Tiếp nhận yêu cầu mua hàng và theo dõi tiến trình xử lý trước khi lập báo giá.',icon:'orders'},
   quotes: {title:'Báo giá',heading:'Quản lý báo giá',caption:'Lập, cập nhật và xuất báo giá cho khách hàng.',icon:'orders'},
   salesOrders: {title:'Đơn hàng bán',heading:'Quản lý đơn hàng bán',caption:'Tạo, chỉnh sửa, theo dõi trạng thái và hủy đơn hàng bán.',icon:'orders'},
+  warehouseDirectory: {title:'Danh mục kho',heading:'Danh mục kho',caption:'Quản lý mã kho, tên kho, địa chỉ và trạng thái hoạt động.',icon:'box'},
   warehouseDashboard: {title:'Tổng quan kho',heading:'Tổng quan kho',caption:'Chỉ số tồn kho, nhập xuất theo tháng và các sản phẩm cần chú ý.',icon:'box'},
   warehouseReceipts: {title:'Phiếu nhập kho',heading:'Quản lý phiếu nhập kho',caption:'Lập, xác nhận và theo dõi lịch sử phiếu nhập kho.',icon:'box'},
   warehouseIssues: {title:'Phiếu xuất kho',heading:'Quản lý phiếu xuất kho',caption:'Xuất kho theo đơn hàng bán, xác nhận và đảo kho khi cần.',icon:'box'},
@@ -1362,12 +1363,13 @@ document.addEventListener('click', event => {
 
 main.addEventListener('change', event => {
   const { id, value, files } = event.target;
-  if (id === 'sales-file') {
-    pickFile(files[0]);
+  const uploadSlot = event.target.dataset.slot;
+  if (uploadSlot) {
+    pickFile(files[0], uploadSlot);
     return;
   }
-  if (id === 'wh-opening-file') {
-    pickFile(files[0], 'whUpload');
+  if (id === 'sales-file') {
+    pickFile(files[0]);
     return;
   }
   const productIds = ['pfilter-range','pdate-start','pdate-end','pfilter-branch','pfilter-group','pfilter-product','pfilter-sku','pfilter-unit'];
@@ -1441,21 +1443,21 @@ main.addEventListener('input', event => {
 });
 
 main.addEventListener('dragover', event => {
-  const drop = event.target.closest('#dropzone,#wh-dropzone');
-  const slot = drop?.id === 'wh-dropzone' ? 'whUpload' : 'upload';
+  const drop = event.target.closest('#dropzone,#wh-dropzone,[data-slot]');
+  const slot = drop?.dataset.slot ?? (drop?.id === 'wh-dropzone' ? 'whUpload' : 'upload');
   if (!drop || state[slot].busy) return;
   event.preventDefault();
   drop.classList.add('dragging');
 });
 main.addEventListener('dragleave', event => {
-  const drop = event.target.closest('#dropzone,#wh-dropzone');
+  const drop = event.target.closest('#dropzone,#wh-dropzone,[data-slot]');
   if (drop && !drop.contains(event.relatedTarget)) drop.classList.remove('dragging');
 });
 main.addEventListener('drop', event => {
-  const drop = event.target.closest('#dropzone,#wh-dropzone');
+  const drop = event.target.closest('#dropzone,#wh-dropzone,[data-slot]');
   if (!drop) return;
   event.preventDefault();
-  const slot = drop.id === 'wh-dropzone' ? 'whUpload' : 'upload';
+  const slot = drop.dataset.slot ?? (drop.id === 'wh-dropzone' ? 'whUpload' : 'upload');
   if (!state[slot].busy) pickFile(event.dataTransfer.files[0], slot);
 });
 

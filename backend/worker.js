@@ -378,6 +378,27 @@ async function importBody(request) {
     throw new HttpError(422,/\.xlsx$/i.test(filename) ? (error instanceof RangeError ? 'Tệp Excel bị hỏng.' : error.message) : 'Hãy lưu tệp ở định dạng CSV UTF-8.');
   }
 }
+async function importWorkbookBody(request) {
+  let filename;
+  try {
+    filename=decodeURIComponent(request.headers.get('x-dkb-filename')??'');
+  } catch {
+    throw new HttpError(400,'Tên tệp không hợp lệ.');
+  }
+  if (!isName(filename) || !/\.xlsx$/i.test(filename) || /[\\/]/.test(filename)) throw new HttpError(400,'Hãy chọn tệp .XLSX có nhiều trang tính.');
+  const bytes=await limitedBody(request,maxUpload);
+  try {
+    const sheets=await readWorkbookSheets(bytes);
+    return {filename,sheets};
+  } catch (error) {
+    throw new HttpError(422, error instanceof RangeError ? 'Tệp Excel bị hỏng.' : error.message);
+  }
+}
+function requiredSheets(sheets,...names) {
+  const found=names.map(name => sheets.get(name));
+  if (found.some(csv => csv===undefined)) throw new HttpError(422,'Tệp Excel cần có đủ các trang tính: '+names.join(', ')+'.');
+  return found;
+}
 async function jsonBody(request) {
   const bytes=await limitedBody(request,66000);
   try {
@@ -452,6 +473,51 @@ async function api(request, db, url, visitor) {
     const result=await commitOpeningBalanceImport(db,account,directory,warehouse,asOfDate,filename,csv);
     return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
   }
+  if (method==='POST' && (route==='/api/warehouse/opening-import-batch/validate' || route==='/api/warehouse/opening-import-batch/commit')) {
+    const {filename,csv}=await importBody(request);
+    const directory=await catalog(db);
+    if (route==='/api/warehouse/opening-import-batch/validate') return json(await previewOpeningImportBatch(db,account,directory,csv));
+    const result=await commitOpeningImportBatch(db,account,directory,filename,csv);
+    return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
+  }
+  if (method==='POST' && (route==='/api/warehouse/directory-import/validate' || route==='/api/warehouse/directory-import/commit')) {
+    const {filename,csv}=await importBody(request);
+    const directory=await catalog(db);
+    if (route==='/api/warehouse/directory-import/validate') return json(await previewWarehouseDirectoryImport(db,account,directory,csv));
+    const result=await commitWarehouseDirectoryImport(db,account,directory,filename,csv);
+    return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
+  }
+  if (method==='POST' && (route==='/api/suppliers/import/validate' || route==='/api/suppliers/import/commit')) {
+    const {filename,csv}=await importBody(request);
+    const directory=await catalog(db);
+    if (route==='/api/suppliers/import/validate') return json(await previewSupplierImport(db,account,directory,csv));
+    const result=await commitSupplierImport(db,account,directory,filename,csv);
+    return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
+  }
+  if (method==='POST' && (route==='/api/warehouse/receipts/import/validate' || route==='/api/warehouse/receipts/import/commit')) {
+    const {filename,sheets}=await importWorkbookBody(request);
+    const [headerCsv,detailCsv]=requiredSheets(sheets,'Receipt_Header','Receipt_Detail');
+    const directory=await catalog(db);
+    if (route==='/api/warehouse/receipts/import/validate') return json(await previewReceiptImport(db,account,directory,headerCsv,detailCsv));
+    const result=await commitReceiptImport(db,account,directory,filename,headerCsv,detailCsv);
+    return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
+  }
+  if (method==='POST' && (route==='/api/warehouse/issues/import/validate' || route==='/api/warehouse/issues/import/commit')) {
+    const {filename,sheets}=await importWorkbookBody(request);
+    const [headerCsv,detailCsv]=requiredSheets(sheets,'Issue_Header','Issue_Detail');
+    const directory=await catalog(db);
+    if (route==='/api/warehouse/issues/import/validate') return json(await previewIssueImport(db,account,directory,headerCsv,detailCsv));
+    const result=await commitIssueImport(db,account,directory,filename,headerCsv,detailCsv);
+    return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
+  }
+  if (method==='POST' && (route==='/api/warehouse/stocktakings/import/validate' || route==='/api/warehouse/stocktakings/import/commit')) {
+    const {filename,sheets}=await importWorkbookBody(request);
+    const [headerCsv,detailCsv]=requiredSheets(sheets,'Stocktaking_Header','Stocktaking_Detail');
+    const directory=await catalog(db);
+    if (route==='/api/warehouse/stocktakings/import/validate') return json(await previewStocktakingImport(db,account,directory,headerCsv,detailCsv));
+    const result=await commitStocktakingImport(db,account,directory,filename,headerCsv,detailCsv);
+    return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
+  }
   if (method==='GET' && route==='/api/rfm/preview') return json(await previewRfm(db,account,await catalog(db)));
   if (method==='GET' && route==='/api/rfm/run') return json(await readRfmRun(db,account,await catalog(db),url.searchParams.get('id')));
   if (method==='POST' && [
@@ -459,7 +525,7 @@ async function api(request, db, url, visitor) {
     '/api/quotes/save','/api/quotes/convert','/api/requests/save','/api/sales-orders/save','/api/sales-orders/cancel','/api/sales-orders/status',
     '/api/payments/save','/api/account/save','/api/rfm/run','/api/rfm/config',
     '/api/orders/delivery','/api/orders/revenue','/api/product-lines/save',
-    '/api/suppliers/save','/api/warehouse/receipts/save','/api/warehouse/receipts/confirm','/api/warehouse/receipts/cancel',
+    '/api/suppliers/save','/api/warehouses/save','/api/warehouse/receipts/save','/api/warehouse/receipts/confirm','/api/warehouse/receipts/cancel',
     '/api/warehouse/issues/save','/api/warehouse/issues/confirm','/api/warehouse/issues/cancel',
     '/api/warehouse/stocktakings/save','/api/warehouse/stocktakings/confirm','/api/warehouse/stocktakings/cancel',
     '/api/warehouse/min-levels/save','/api/warehouse/opening-balance/save',
@@ -488,6 +554,7 @@ async function api(request, db, url, visitor) {
       if (route==='/api/orders/delivery') await setDeliveryStatus(db,account,directory,data);
       if (route==='/api/orders/revenue') await setRevenueRecorded(db,account,directory,data);
       if (route==='/api/suppliers/save') await updateSupplier(db,account,data);
+      if (route==='/api/warehouses/save') await updateWarehouse(db,account,directory,data);
       if (route==='/api/warehouse/receipts/save') await updateGoodsReceipt(db,account,directory,data);
       if (route==='/api/warehouse/receipts/confirm') await confirmGoodsReceipt(db,account,directory,data);
       if (route==='/api/warehouse/receipts/cancel') await cancelGoodsReceipt(db,account,data);

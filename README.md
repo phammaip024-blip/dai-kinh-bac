@@ -50,7 +50,7 @@ Nếu quên mật khẩu, chọn **Quên mật khẩu?** ngay dưới nút **Đ�
 
 Vai trò `Nhân viên kho` (tạo tại **Quản trị hệ thống → Tài khoản và quyền → Thêm tài khoản**, chọn vai trò *Nhân viên kho*) thao tác phân hệ kho; Admin, Trưởng phòng kinh doanh, Kế toán và Nhân viên kho đều xem được toàn bộ dữ liệu kho; Nhân viên kinh doanh chỉ xem tồn khả dụng rút gọn theo SKU.
 
-Có 2 kho khởi tạo sẵn theo chi nhánh: `KHO-BAC` (Kho Miền Bắc) và `KHO-NAM` (Kho Miền Nam). Trước khi lập phiếu nhập, tạo nhà cung cấp tại trang **Nhà cung cấp**.
+Có 2 kho khởi tạo sẵn: `WH-MB` (Kho Miền Bắc, Hưng Yên) và `WH-MN` (Kho Miền Nam, TP.HCM) — quản lý tại trang **Danh mục kho** (đầu nhóm Quản lý kho): thêm/sửa mã kho, tên kho, địa chỉ, mô tả và trạng thái hoạt động; không xóa cứng, chỉ **Ngừng hoạt động**. Mọi trang khác (Phiếu nhập, Phiếu xuất, Tồn kho, Cảnh báo...) đọc danh sách kho trực tiếp từ đây, không còn danh sách kho gắn cứng trong mã nguồn. Trước khi lập phiếu nhập, tạo nhà cung cấp tại trang **Nhà cung cấp**.
 
 Luồng cơ bản:
 
@@ -69,6 +69,14 @@ Trang **Nhập tồn đầu kỳ từ Excel** (trong nhóm Quản lý kho, chỉ
 2. Điền dữ liệu theo đúng cột mẫu: `SKU` và `SoLuongTonBanDau` bắt buộc; `TenSanPham`, `DonViTinh` chỉ để đối chiếu (không dùng để liên kết sản phẩm); `DonGiaVon`, `GhiChu` tùy chọn.
 3. Chọn tệp, bấm **Kiểm tra tệp** để xem trước: tổng số dòng, số dòng hợp lệ và lỗi theo từng dòng (SKU không tồn tại trong danh mục, trùng SKU trong tệp, SKU đã có tồn đầu kỳ, số lượng không hợp lệ...). Hệ thống không tự tạo sản phẩm mới cho SKU chưa có trong danh mục.
 4. Sửa tệp nguồn nếu còn lỗi, chọn lại và kiểm tra lại. Khi mọi dòng hợp lệ, bấm **Xác nhận import** — toàn bộ dòng được ghi nhận trong một giao dịch (import có dòng lỗi sẽ không ghi bất kỳ dòng nào). Lịch sử các lần import được lưu lại để tra cứu.
+
+### Nhập từ Excel (Danh mục kho, Nhà cung cấp, Phiếu nhập/xuất/kiểm kê)
+
+Các trang **Danh mục kho**, **Nhà cung cấp**, **Phiếu nhập kho**, **Phiếu xuất kho** và **Kiểm kê kho** đều có nút **Nhập từ Excel** (chỉ Nhân viên kho thao tác) để nạp dữ liệu theo lô thay vì gõ tay từng dòng. Bấm nút để mở/đóng khung tải tệp, chọn hoặc kéo-thả tệp, bấm **Kiểm tra tệp** để xem trước lỗi theo từng dòng, rồi **Xác nhận import** khi không còn dòng lỗi.
+
+- **Danh mục kho** (`.xlsx`/`.csv`, 1 trang tính): cột `WarehouseCode`, `WarehouseName` bắt buộc; `Address`, `Description`, `Status` (`Hoạt động`/`Ngừng hoạt động`, bỏ trống = Hoạt động) tùy chọn. Mã kho đã có sẽ được cập nhật, mã mới sẽ được tạo thêm (giữ nguyên chi nhánh liên kết hiện có; kho mới tạo từ Excel mặc định liên kết chi nhánh Miền Bắc — sửa lại tại trang Danh mục kho nếu cần).
+- **Nhà cung cấp** (`.xlsx`/`.csv`, 1 trang tính): cột `SupplierCode`, `SupplierName` bắt buộc; `TaxCode`, `Phone`, `Address`, `ContactPerson`, `Status` tùy chọn. Mã đã có sẽ được cập nhật, mã mới sẽ được tạo thêm.
+- **Phiếu nhập kho** (`.xlsx` 2 trang tính `Receipt_Header` + `Receipt_Detail`), **Phiếu xuất kho** (`Issue_Header` + `Issue_Detail`) và **Phiếu kiểm kê** (`Stocktaking_Header` + `Stocktaking_Detail`): mỗi dòng ở trang Header là một phiếu, các dòng cùng mã phiếu ở trang Detail là chi tiết sản phẩm. SKU, mã kho và mã nhà cung cấp (đối với phiếu nhập) phải đã có trong hệ thống và đang hoạt động; mã phiếu trong tệp phải chưa tồn tại. Cột `Status` của phiếu nhận giá trị `Đã xác nhận` hoặc `Nháp`: phiếu `Đã xác nhận` được tạo và xác nhận ngay (cộng/trừ tồn kho như xác nhận tay); phiếu `Nháp` chỉ được lưu lại, không ảnh hưởng tồn kho. Phiếu xuất không được vượt tồn khả dụng — dòng/phiếu vi phạm sẽ báo lỗi cụ thể và dừng lại; các phiếu hợp lệ phía trước trong tệp (nếu có) vẫn được giữ. Cột `Amount` (phiếu nhập) được đối chiếu với `Quantity × UnitCost`. Cột `SystemQuantity` và `Difference` trong tệp kiểm kê chỉ để tham khảo — hệ thống luôn tự tính theo tồn kho hiện tại, chỉ dùng `ActualQuantity` và `Reason`. Mỗi phiếu được xác nhận sẽ tự sinh dòng tương ứng trong **Lịch sử biến động kho**.
 
 ### Dữ liệu demo kho
 

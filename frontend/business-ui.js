@@ -14,7 +14,7 @@ const uiSections=[
   ['customers','Quản lý khách hàng','users',['customers','assignment']],
   ['products','Sản phẩm và bảng giá','box',['products','productLines','groups','prices']],
   ['sales','Bán hàng và dữ liệu','orders',['requests','quotes','salesOrders','orders','import','finance']],
-  ['warehouse','Quản lý kho','box',['warehouseDashboard','warehouseReceipts','warehouseIssues','warehouseStock','warehouseImport','warehouseStocktaking','warehouseAlerts','warehouseReports','suppliers']],
+  ['warehouse','Quản lý kho','box',['warehouseDirectory','warehouseDashboard','warehouseReceipts','warehouseIssues','warehouseStock','warehouseImport','warehouseStocktaking','warehouseAlerts','warehouseReports','suppliers']],
   ['insights','Phân khúc và báo cáo','repeat',['rfm','reports']],
   ['admin','Quản trị hệ thống','shield',['accounts','config','audit']]
 ];
@@ -61,7 +61,7 @@ function pageAllowed(page,profile) {
   if (page==='requests') return profile.canRequests;
   if (page==='salesOrders') return profile.canOrders;
   if (page==='finance') return profile.canFinance;
-  if (['warehouseDashboard','warehouseReceipts','warehouseIssues','warehouseStocktaking','warehouseAlerts','warehouseReports','suppliers'].includes(page)) return profile.canWarehouseFull;
+  if (['warehouseDirectory','warehouseDashboard','warehouseReceipts','warehouseIssues','warehouseStocktaking','warehouseAlerts','warehouseReports','suppliers'].includes(page)) return profile.canWarehouseFull;
   if (page==='warehouseStock') return profile.canWarehouseFull || profile.canWarehouseBasic;
   if (page==='warehouseImport') return profile.canWarehouseOps;
   if (page==='import') return profile.canImport;
@@ -697,6 +697,8 @@ async function salesOrderPdf(code) {
 }
 
 const warehouseName=code=>state.data.warehouses?.find(w=>w.code===code)?.name??code;
+const enabledWarehouses=current=>(state.data.warehouses??[]).filter(w=>w.enabled||w.code===current);
+const defaultWarehouse=()=>state.data.warehouses?.find(w=>w.enabled)?.code??state.data.warehouses?.[0]?.code??'';
 const supplierName=code=>state.data.suppliers?.find(s=>s.code===code)?.name??code;
 const productName=sku=>state.products.get(sku)?.name??sku;
 function docStatusTone(item) { return item.status==='canceled'?'muted':item.status==='draft'?'warn':''; }
@@ -711,27 +713,117 @@ function barList(title,caption,rows) {
     </div>`).join('')}</div>` : '<p class="empty">Chưa có dữ liệu trong kỳ.</p>'}</section>`;
 }
 
+const importTypes={
+  importWarehouses:{title:'Danh mục kho',path:'warehouse/directory-import',codeLabel:'Mã kho',
+    notes:['Cột bắt buộc: WarehouseCode, WarehouseName.','Cột tùy chọn: Address, Description, Status ("Hoạt động" hoặc "Ngừng hoạt động"; bỏ trống = Hoạt động).',
+      'Kho đã có mã trong hệ thống sẽ được cập nhật; mã mới sẽ được tạo thêm.']},
+  importSuppliers:{title:'Nhà cung cấp',path:'suppliers/import',codeLabel:'Mã NCC',
+    notes:['Cột bắt buộc: SupplierCode, SupplierName.','Cột tùy chọn: TaxCode, Phone, Address, ContactPerson, Status.',
+      'Nhà cung cấp đã có mã trong hệ thống sẽ được cập nhật; mã mới sẽ được tạo thêm.']},
+  importReceipts:{title:'Phiếu nhập kho',path:'warehouse/receipts/import',codeLabel:'Mã phiếu nhập',binary:true,
+    notes:['Tệp Excel cần đúng 2 trang tính: Receipt_Header và Receipt_Detail.','SKU, mã kho và mã nhà cung cấp phải đã có trong hệ thống và đang hoạt động.',
+      'Chỉ phiếu có Status "Đã xác nhận" mới cập nhật tồn kho; "Nháp" chỉ lưu phiếu, không đổi tồn kho.','Mã phiếu trong tệp phải chưa tồn tại trong hệ thống.']},
+  importIssues:{title:'Phiếu xuất kho',path:'warehouse/issues/import',codeLabel:'Mã phiếu xuất',binary:true,
+    notes:['Tệp Excel cần đúng 2 trang tính: Issue_Header và Issue_Detail.','Không cho phép xuất vượt tồn khả dụng; dòng/phiếu vi phạm sẽ bị báo lỗi và dừng lại.',
+      'Chỉ phiếu có Status "Đã xác nhận" mới trừ tồn kho; "Nháp" chỉ lưu phiếu.']},
+  importStocktaking:{title:'Phiếu kiểm kê',path:'warehouse/stocktakings/import',codeLabel:'Mã phiếu kiểm kê',binary:true,
+    notes:['Tệp Excel cần đúng 2 trang tính: Stocktaking_Header và Stocktaking_Detail.',
+      'Cột SystemQuantity và Difference trong tệp chỉ để tham khảo; hệ thống luôn tự tính theo tồn kho hiện tại, chỉ dùng ActualQuantity và Reason.',
+      'Chỉ phiếu có Status "Đã xác nhận" mới ghi nhận chênh lệch tồn kho.']},
+  importOpeningBatch:{title:'Tồn đầu kỳ nhiều kho',path:'warehouse/opening-import-batch',codeLabel:'Kho/SKU',
+    notes:['Cột bắt buộc: WarehouseCode, SKU, OpeningQuantity, StockDate. Mỗi dòng có thể thuộc một kho khác nhau (không cần chọn kho trước khi tải tệp).',
+      'Cột UnitCost, OpeningValue tùy chọn; nếu có cả hai, OpeningValue phải khớp OpeningQuantity×UnitCost.',
+      'Mỗi cặp (kho, SKU) chỉ nhập tồn đầu kỳ một lần. Cặp đã có tồn đầu kỳ cần dùng Kiểm kê để điều chỉnh.']}
+};
+function importOptions(slotKey) {
+  const info=importTypes[slotKey];
+  return {slot:slotKey,buildPath:kind=>'/api/'+info.path+'/'+kind,
+    successMessage:result=>'Đã nhập '+result.valid+'/'+result.total+' dòng từ tệp.'};
+}
+function importWidget(slotKey) {
+  const info=importTypes[slotKey];
+  const upload=state[slotKey]??(state[slotKey]={});
+  const summary=upload.summary;
+  const rows=summary?.rows??[];
+  const f=screen(slotKey);
+  const visibleRows=f.onlyIssues?rows.filter(row=>row.status!=='valid'):rows;
+  return `<section class="panel import-main">
+    <h2>Nhập từ Excel — ${html(info.title)}</h2>
+    <label class="dropzone" data-slot="${slotKey}" for="import-file-${slotKey}">${icon('upload')}<strong>${html(upload.file?.name??'Chọn hoặc kéo tệp vào đây')}</strong>
+      <span>${upload.file?nf.format(upload.file.size)+' byte':(info.binary?'XLSX · Tối đa 1 MB':'XLSX hoặc CSV UTF-8 · Tối đa 1 MB')}</span>
+      <input class="visually-hidden" type="file" id="import-file-${slotKey}" data-slot="${slotKey}"
+        accept="${info.binary?'.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'.xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}"
+        ${upload.busy?'disabled':''}></label>
+    <div class="import-actions">
+      <button type="button" class="btn" data-business="import-validate" data-key="${slotKey}" ${!upload.file||upload.busy?'disabled':''}>${icon('check')} ${upload.busy==='validate'?'Đang kiểm tra…':'Kiểm tra tệp'}</button>
+      <button type="button" class="btn primary" data-business="import-commit" data-key="${slotKey}" ${!summary||summary.needsFix||upload.busy||!upload.file||upload.error?'disabled':''}>${icon('upload')} ${upload.busy==='commit'?'Đang lưu…':'Xác nhận import'}</button>
+      ${upload.file?'<button type="button" class="btn quiet" data-business="import-clear" data-key="'+slotKey+'" '+(upload.busy?'disabled':'')+'>Bỏ chọn</button>':''}
+    </div>
+    ${upload.message?`<p class="feedback" role="status">${html(upload.message)}</p>`:''}
+    ${upload.error?`<div class="feedback error" role="alert"><strong>${html(upload.error.message)}</strong>
+      ${upload.error.details?.length?'<ul>'+upload.error.details.map(message=>'<li>'+html(message)+'</li>').join('')+'</ul>':''}</div>`:
+      summary?(summary.needsFix?`<div class="feedback error" role="alert"><strong>${nf.format(summary.total)} dòng · ${nf.format(summary.valid)} hợp lệ · ${nf.format(summary.needsFix)} dòng cần sửa.</strong>
+        <p>Xem chi tiết từng dòng trong bảng xem trước bên dưới. Hãy sửa tệp nguồn rồi chọn lại tệp để kiểm tra lại.</p></div>`:
+        `<p class="feedback" role="status">${nf.format(summary.total)} dòng, tất cả đã hợp lệ. Bạn có thể xác nhận import.</p>`):''}
+    <div class="import-notes"><ul>${info.notes.map(note=>'<li>'+html(note)+'</li>').join('')}</ul></div>
+    ${summary?`<div class="table-tools">${inlineFilter(slotKey,'onlyIssues','Hiển thị',[['','Tất cả dòng'],['1','Chỉ xem dòng lỗi']],f.onlyIssues)}</div>
+      ${visibleRows.length?gridTable(['Dòng',info.codeLabel,'Kết quả kiểm tra'],
+        visibleRows.map(row=>[numberCell(row.line),cell(row.code),
+          td(statusBadge(row.status==='valid'?'Hợp lệ':'Cần sửa',row.status==='valid'?'':'warn')+(row.message?'<div class="import-row-message">'+html(row.message)+'</div>':''))]))
+        :emptyTable('Không có dòng nào khớp bộ lọc.')}` : ''}
+  </section>`;
+}
+function importToggleButton(page) {
+  return button('Nhập từ Excel','import-toggle',page);
+}
+
 function renderSuppliers() {
   const f=screen('suppliers');
   const items=(state.data.suppliers??[]).filter(item=>textMatch(f.term,item.code,item.name,item.contact,item.phone));
   return tableSection('Nhà cung cấp',items.length+' nhà cung cấp',
-    ['Mã','Tên nhà cung cấp','Liên hệ','Điện thoại','Trạng thái','Thao tác'],
-    items.map(item=>[cell(item.code),td(html(item.name)+demoTag(item)),cell(item.contact||'—'),cell(item.phone||'—'),td(enabledBadge(item.enabled)),
+    ['Mã','Tên nhà cung cấp','Mã số thuế','Liên hệ','Điện thoại','Trạng thái','Thao tác'],
+    items.map(item=>[cell(item.code),td(html(item.name)+demoTag(item)),cell(item.tax_code||'—'),cell(item.contact||'—'),cell(item.phone||'—'),td(enabledBadge(item.enabled)),
       actionCell(isWarehouseOps()&&button('Chỉnh sửa','supplier-edit',item.code))]),
     inlineSearch('suppliers',f.term,'Tìm mã, tên hoặc liên hệ'),'suppliers',12,
-    isWarehouseOps()?button('Thêm nhà cung cấp','supplier-new','',true):'');
+    isWarehouseOps()?button('Thêm nhà cung cấp','supplier-new','',true)+importToggleButton('suppliers'):'')+
+    (isWarehouseOps()&&f.showImport?importWidget('importSuppliers'):'');
 }
 function supplierDialog(code) {
   const item=code?byId(state.data.suppliers,'code',code):null;
   if (code && !item) return;
   const fields=formField('code','Mã nhà cung cấp',item?.code??'',{required:true,readonly:!!item})+
     formField('name','Tên nhà cung cấp',item?.name??'',{required:true,wide:true})+
+    formField('taxCode','Mã số thuế',item?.tax_code??'')+
     formField('contact','Người liên hệ',item?.contact??'')+formField('phone','Điện thoại',item?.phone??'',{type:'tel'})+
     formField('email','Email',item?.email??'',{type:'email'})+formField('address','Địa chỉ',item?.address??'',{type:'textarea',wide:true})+
     formField('enabled','Trạng thái',item?.enabled??1,{list:[['1','Hoạt động'],['0','Ngừng hoạt động']]});
   openDialog(item?'Chỉnh sửa nhà cung cấp':'Thêm nhà cung cấp',item?.code??'',`<div class="form-grid">${fields}</div>`,
     form=>save('/api/suppliers/save',{...formObject(form),enabled:formValue(form,'enabled')==='1',revision:item?.revision??'',create:!item},
       item?'Đã lưu nhà cung cấp.':'Đã thêm nhà cung cấp.'),'Lưu nhà cung cấp');
+}
+function renderWarehouseDirectory() {
+  const f=screen('warehouseDirectory');
+  const items=(state.data.warehouses??[]).filter(item=>textMatch(f.term,item.code,item.name,item.address));
+  return tableSection('Danh mục kho',items.length+' kho',
+    ['Mã kho','Tên kho','Địa chỉ','Mô tả','Trạng thái','Thao tác'],
+    items.map(item=>[cell(item.code),cell(item.name),cell(item.address||'—'),cell(item.description||'—'),td(enabledBadge(item.enabled)),
+      actionCell(isWarehouseOps()&&button('Chỉnh sửa','warehouse-edit',item.code))]),
+    inlineSearch('warehouseDirectory',f.term,'Tìm mã, tên hoặc địa chỉ'),'warehouseDirectory',12,
+    isWarehouseOps()?button('Thêm kho','warehouse-new','',true)+importToggleButton('warehouseDirectory'):'')+
+    (isWarehouseOps()&&f.showImport?importWidget('importWarehouses'):'');
+}
+function warehouseDialog(code) {
+  const item=code?byId(state.data.warehouses,'code',code):null;
+  if (code && !item) return;
+  const fields=formField('code','Mã kho',item?.code??'',{required:true,readonly:!!item})+
+    formField('name','Tên kho',item?.name??'',{required:true,wide:true})+
+    formField('branch','Chi nhánh liên kết',item?.branch??'BAC',{list:[['BAC','Miền Bắc'],['NAM','Miền Nam']],required:true})+
+    formField('address','Địa chỉ',item?.address??'',{type:'textarea',wide:true})+
+    formField('description','Mô tả',item?.description??'',{type:'textarea',wide:true})+
+    formField('enabled','Trạng thái',item?.enabled??1,{list:[['1','Hoạt động'],['0','Ngừng hoạt động']]});
+  openDialog(item?'Chỉnh sửa kho':'Thêm kho',item?.code??'',`<div class="form-grid">${fields}</div>`,
+    form=>save('/api/warehouses/save',{...formObject(form),enabled:formValue(form,'enabled')==='1',revision:item?.revision??'',create:!item},
+      item?'Đã lưu thông tin kho.':'Đã thêm kho.'),'Lưu thông tin kho');
 }
 
 function renderWarehouseReceipts() {
@@ -750,7 +842,8 @@ function renderWarehouseReceipts() {
         isWarehouseOps()&&item.status==='draft'&&button('Xác nhận','receipt-confirm',item.code),
         isWarehouseOps()&&item.status==='draft'&&button('Hủy','receipt-cancel',item.code),
         button('Tải PDF','receipt-pdf',item.code))
-    ]),toolbar,'warehouseReceipts',10,isWarehouseOps()?button('Lập phiếu nhập','receipt-new','',true):'');
+    ]),toolbar,'warehouseReceipts',10,isWarehouseOps()?button('Lập phiếu nhập','receipt-new','',true)+importToggleButton('warehouseReceipts'):'')+
+    (isWarehouseOps()&&f.showImport?importWidget('importReceipts'):'');
 }
 function receiptDetail(code) {
   const item=byId(state.data.goodsReceipts,'code',code);
@@ -791,8 +884,8 @@ function updateReceiptTotal(form) {
 function receiptEditor(code) {
   const item=code?byId(state.data.goodsReceipts,'code',code):null;
   if (code && !item) return;
-  const fields=formField('warehouse','Kho nhập',item?.warehouse??state.data.warehouses[0]?.code??'',
-      {list:state.data.warehouses.map(w=>[w.code,w.name]),required:true})+
+  const fields=formField('warehouse','Kho nhập',item?.warehouse??defaultWarehouse(),
+      {list:enabledWarehouses(item?.warehouse).map(w=>[w.code,w.name]),required:true})+
     formField('supplier','Nhà cung cấp',item?.supplier??'',
       {list:[['','Chọn nhà cung cấp'],...state.data.suppliers.filter(s=>s.enabled||s.code===item?.supplier).map(s=>[s.code,s.name])],required:true})+
     formField('receivedDate','Ngày nhập',item?.received_date??nowDate(),{type:'date',required:true})+
@@ -884,7 +977,8 @@ function renderWarehouseIssues() {
         isWarehouseOps()&&item.status==='draft'&&button('Hủy','issue-cancel',item.code),
         isWarehouseOps()&&item.status==='confirmed'&&!item.reversed_at&&button('Đảo kho','issue-reverse',item.code),
         button('Tải PDF','issue-pdf',item.code))
-    ]),toolbar,'warehouseIssues',10,isWarehouseOps()?button('Lập phiếu xuất','issue-new','',true):'');
+    ]),toolbar,'warehouseIssues',10,isWarehouseOps()?button('Lập phiếu xuất','issue-new','',true)+importToggleButton('warehouseIssues'):'')+
+    (isWarehouseOps()&&f.showImport?importWidget('importIssues'):'');
 }
 function issueDetail(code) {
   const item=byId(state.data.goodsIssues,'code',code);
@@ -914,8 +1008,8 @@ function issueEditor(code) {
   const item=code?byId(state.data.goodsIssues,'code',code):null;
   if (code && !item) return;
   const orders=issuableOrders();
-  const fields=formField('warehouse','Kho xuất',item?.warehouse??state.data.warehouses[0]?.code??'',
-      {list:state.data.warehouses.map(w=>[w.code,w.name]),required:true})+
+  const fields=formField('warehouse','Kho xuất',item?.warehouse??defaultWarehouse(),
+      {list:enabledWarehouses(item?.warehouse).map(w=>[w.code,w.name]),required:true})+
     formField('orderCode','Đơn hàng liên quan (tùy chọn)',item?.order_code??'',
       {list:[['','Không gắn đơn hàng'],...orders.map(o=>[o.code,o.code+' · '+customerName(o.customer)])]})+
     formField('issuedDate','Ngày xuất',item?.issued_date??nowDate(),{type:'date',required:true})+
@@ -975,7 +1069,8 @@ function renderWarehouseStocktaking() {
       actionCell(isWarehouseOps()&&item.status==='draft'&&button('Sửa','stocktaking-edit',item.code),
         isWarehouseOps()&&item.status==='draft'&&button('Xác nhận','stocktaking-confirm',item.code),
         isWarehouseOps()&&item.status==='draft'&&button('Hủy','stocktaking-cancel',item.code))
-    ]),toolbar,'warehouseStocktaking',10,isWarehouseOps()?button('Lập phiếu kiểm kê','stocktaking-new','',true):'');
+    ]),toolbar,'warehouseStocktaking',10,isWarehouseOps()?button('Lập phiếu kiểm kê','stocktaking-new','',true)+importToggleButton('warehouseStocktaking'):'')+
+    (isWarehouseOps()&&f.showImport?importWidget('importStocktaking'):'');
 }
 function stocktakingDetail(code) {
   const item=byId(state.data.stocktakings,'code',code);
@@ -1008,8 +1103,8 @@ function stocktakingLine(item={}) {
 function stocktakingEditor(code) {
   const item=code?byId(state.data.stocktakings,'code',code):null;
   if (code && !item) return;
-  const fields=formField('warehouse','Kho kiểm kê',item?.warehouse??state.data.warehouses[0]?.code??'',
-      {list:state.data.warehouses.map(w=>[w.code,w.name]),required:true})+
+  const fields=formField('warehouse','Kho kiểm kê',item?.warehouse??defaultWarehouse(),
+      {list:enabledWarehouses(item?.warehouse).map(w=>[w.code,w.name]),required:true})+
     formField('takenDate','Ngày kiểm kê',item?.taken_date??nowDate(),{type:'date',required:true})+
     formField('note','Ghi chú',item?.note??'',{type:'textarea',wide:true});
   openDialog(item?'Chỉnh sửa phiếu kiểm kê':'Lập phiếu kiểm kê',item?.code??'',
@@ -1104,7 +1199,7 @@ function openingBalanceLine() {
 function openingBalanceDialog() {
   openDialog('Nhập tồn đầu kỳ','Ghi nhận một lần cho mỗi sản phẩm trong một kho. Dùng Kiểm kê nếu cần điều chỉnh sau này.',
     `<div class="form-grid">
-      ${formField('warehouse','Kho',state.data.warehouses[0]?.code??'',{list:state.data.warehouses.map(w=>[w.code,w.name]),required:true})}
+      ${formField('warehouse','Kho',defaultWarehouse(),{list:enabledWarehouses().map(w=>[w.code,w.name]),required:true})}
       ${formField('asOfDate','Ngày ghi nhận',nowDate(),{type:'date',required:true})}
     </div>
     <div class="quote-lines" id="opening-lines">${openingBalanceLine()}</div>
@@ -1121,7 +1216,7 @@ const uiOpeningImportStatuses={valid:'Hợp lệ',invalid_sku:'SKU không hợp 
 const openingImportStatusTone=status=>status==='valid'?'':'warn';
 function whUploadOptions() {
   const f=screen('warehouseImport');
-  const warehouse=f.warehouse||state.data.warehouses[0]?.code||'';
+  const warehouse=f.warehouse||defaultWarehouse();
   const asOfDate=f.asOfDate||nowDate();
   return {slot:'whUpload',
     buildPath:kind=>'/api/warehouse/opening-import/'+kind+'?warehouse='+encodeURIComponent(warehouse)+'&asOfDate='+encodeURIComponent(asOfDate),
@@ -1140,7 +1235,7 @@ function renderWarehouseImport() {
   const summary=upload.summary;
   const history=state.data.warehouseImports??[];
   const f=screen('warehouseImport');
-  if (!f.warehouse) f.warehouse=state.data.warehouses[0]?.code??'';
+  if (!f.warehouse) f.warehouse=defaultWarehouse();
   if (!f.asOfDate) f.asOfDate=nowDate();
   const rows=summary?.rows??[];
   const visibleRows=f.onlyIssues?rows.filter(row=>row.status!=='valid'):rows;
@@ -1148,7 +1243,7 @@ function renderWarehouseImport() {
     <section class="panel import-main">
       <h2>Tồn kho ban đầu</h2><p>Mỗi dòng là một SKU đã có trong danh mục sản phẩm. SKU chưa có trong danh mục sẽ bị báo lỗi, không tự tạo sản phẩm mới.</p>
       <div class="form-grid">
-        ${inlineFilter('warehouseImport','warehouse','Kho',state.data.warehouses.map(w=>[w.code,w.name]),f.warehouse)}
+        ${inlineFilter('warehouseImport','warehouse','Kho',enabledWarehouses(f.warehouse).map(w=>[w.code,w.name]),f.warehouse)}
         ${filterDate('warehouseImport','asOfDate','Ngày chốt tồn đầu kỳ',f.asOfDate)}
       </div>
       <label class="dropzone" id="wh-dropzone" for="wh-opening-file">${icon('upload')}<strong>${html(upload.file?.name??'Chọn hoặc kéo tệp Excel hoặc CSV vào đây')}</strong>
@@ -1191,12 +1286,14 @@ function renderWarehouseImport() {
       ])
     ):emptyTable('Không có dòng nào khớp bộ lọc.')}
     </section>`:''}
-  <section class="panel table-panel"><div class="panel-head"><div><h2>Lịch sử import</h2><p>${history.length} lần import gần nhất</p></div></div>
+  <section class="panel table-panel"><div class="panel-head"><div><h2>Lịch sử import</h2><p>${history.length} lần import gần nhất</p></div>
+    ${importToggleButton('warehouseImport')}</div>
     ${history.length?gridTable(['Tệp','Kho','Ngày chốt','Thời gian lưu','Người nhập',['Số dòng hợp lệ',true]],
       history.map(record=>[td(linkButton(record.filename,'wh-import-detail',record.id)),cell(warehouseName(record.warehouse)),cell(dateLabel(record.as_of_date)),
         cell(fullTimestamp(record.created_at)),cell(record.operator),td(nf.format(record.valid_rows)+'/'+nf.format(record.total_rows),'num')])):
       emptyTable('Chưa có lần import nào.')}
-  </section>`;
+  </section>`+
+  (f.showImport?importWidget('importOpeningBatch'):'');
 }
 
 const warehouseAlertColumns=['Kho','SKU','Sản phẩm',['Tồn thực tế',true],['Mức tối thiểu',true],'Thao tác'];
@@ -2300,6 +2397,7 @@ const businessViews={
   customers:()=>renderCustomers(),assignment:()=>renderCustomers(true),
   products:()=>renderProducts(),groups:()=>renderProducts('groups'),prices:()=>renderProducts('prices'),productLines:()=>renderProducts('lines'),
   quotes:renderQuotes,requests:renderRequests,salesOrders:renderSalesOrders,finance:renderFinance,accounts:renderAccounts,config:renderConfig,audit:renderAudit,
+  warehouseDirectory:renderWarehouseDirectory,
   warehouseDashboard:renderWarehouseDashboard,warehouseReceipts:renderWarehouseReceipts,warehouseIssues:renderWarehouseIssues,
   warehouseStock:renderWarehouseStock,warehouseImport:renderWarehouseImport,warehouseStocktaking:renderWarehouseStocktaking,warehouseAlerts:renderWarehouseAlerts,
   warehouseReports:renderWarehouseReports,suppliers:renderSuppliers,
@@ -2365,6 +2463,7 @@ document.addEventListener('click',event=>{
       updateSalesOrderTotal(form);
     },
     'supplier-edit':()=>supplierDialog(key),'supplier-new':()=>supplierDialog(''),
+    'warehouse-edit':()=>warehouseDialog(key),'warehouse-new':()=>warehouseDialog(''),
 
     'receipt-detail':()=>receiptDetail(key),'receipt-edit':()=>receiptEditor(key),'receipt-new':()=>receiptEditor(''),
     'receipt-confirm':()=>receiptConfirmDialog(key),'receipt-cancel':()=>receiptCancelDialog(key),
@@ -2431,6 +2530,10 @@ document.addEventListener('click',event=>{
     'wh-validate-file':()=>void processFile('validate',whUploadOptions()),
     'wh-commit-file':()=>void processFile('commit',whUploadOptions()),
     'wh-clear-file':()=>{state.whUpload={};renderMain();},
+    'import-toggle':()=>{const target=screen(key);target.showImport=!target.showImport;renderMain();},
+    'import-validate':()=>void processFile('validate',importOptions(key)),
+    'import-commit':()=>void processFile('commit',importOptions(key)),
+    'import-clear':()=>{state[key]={};renderMain();},
 
     'quote-pdf':()=>quotePdf(key).catch(error=>notify(error.message)),
     'quote-add':()=>{

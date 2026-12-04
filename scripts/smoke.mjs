@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import worker from '../dist/server/index.js';
 import { localDatabase } from '../backend/local-server.mjs';
 import { sampleCsv } from '../backend/demo-data.js';
+
+const workbookSource=readFileSync(new URL('../shared/workbook.js',import.meta.url),'utf8');
+const { makeWorkbook }=new Function(workbookSource+'\nreturn { makeWorkbook };')();
+const sheetsWorkbook=sheets=>makeWorkbook(sheets.map(([name,rows])=>({name,rows})));
 
 const env={DB:localDatabase()};
 const base='https://dkb.example';
@@ -205,37 +210,61 @@ assert.equal(whOrder.status,'confirmed');
 await post('sales-orders/status',{code:whOrderCode,revision:whOrder.revision,status:'partially_delivered'},422);
 
 let kho=await role('kho');
-await post('suppliers/save',{code:'QA-SUP',name:'X',enabled:true,create:true,phone:'bad-phone'},422);
-kho=await post('suppliers/save',{code:'QA-SUP',name:'Nhà cung cấp QA',contact:'Ông A',phone:'0901234567',email:'supplier@example.com',address:'Hà Nội',enabled:true,create:true});
-assert.ok(kho.suppliers.some(item=>item.code==='QA-SUP'));
+assert.ok(kho.warehouses.some(item=>item.code==='WH-MB'&&item.address.includes('Hưng Yên')&&item.enabled));
+assert.ok(kho.warehouses.some(item=>item.code==='WH-MN'&&item.address.includes('Hồ Chí Minh')&&item.enabled));
 
-assert.equal(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first(),null);
-kho=await post('warehouse/receipts/save',{create:true,warehouse:'KHO-NAM',supplier:'QA-SUP',receivedDate:'2026-12-01',note:'Nhập hàng kiểm thử.',lines:[{sku:'QA-SKU',qtyExpected:20,unitCost:5000000}]});
+await role('manager');
+await post('warehouses/save',{code:'QA-KHO',name:'Kho kiểm thử',branch:'BAC',address:'Địa chỉ kiểm thử',description:'',enabled:true,create:true},403);
+await role('kho');
+kho=await post('warehouses/save',{code:'QA-KHO',name:'Kho kiểm thử',branch:'BAC',address:'Địa chỉ kiểm thử',description:'',enabled:true,create:true});
+let qaWarehouse=kho.warehouses.find(item=>item.code==='QA-KHO');
+assert.equal(qaWarehouse.enabled,1);
+await post('warehouses/save',{code:'QA-KHO',name:'Trùng mã',branch:'BAC',address:'',description:'',enabled:true,create:true},409);
+kho=await post('warehouses/save',{code:'QA-KHO',name:'Kho kiểm thử (sửa)',branch:'NAM',address:'Địa chỉ mới',description:'Mô tả kiểm thử',enabled:true,revision:qaWarehouse.revision,create:false});
+qaWarehouse=kho.warehouses.find(item=>item.code==='QA-KHO');
+assert.equal(qaWarehouse.name,'Kho kiểm thử (sửa)');
+assert.equal(qaWarehouse.branch,'NAM');
+
+await post('suppliers/save',{code:'QA-SUP',name:'X',enabled:true,create:true,phone:'bad-phone'},422);
+kho=await post('suppliers/save',{code:'QA-SUP',name:'Nhà cung cấp QA',contact:'Ông A',phone:'0901234567',email:'supplier@example.com',address:'Hà Nội',taxCode:'0101234567',enabled:true,create:true});
+assert.ok(kho.suppliers.some(item=>item.code==='QA-SUP'&&item.tax_code==='0101234567'));
+
+kho=await post('warehouse/receipts/save',{create:true,warehouse:'QA-KHO',supplier:'QA-SUP',receivedDate:'2026-12-01',note:'Phiếu kho kiểm thử vô hiệu hóa.',lines:[{sku:'QA-SKU',qtyExpected:3}]});
+let qaKhoDraft=kho.goodsReceipts.find(item=>item.note==='Phiếu kho kiểm thử vô hiệu hóa.');
+kho=await post('warehouses/save',{code:'QA-KHO',name:'Kho kiểm thử (sửa)',branch:'NAM',address:'Địa chỉ mới',description:'Mô tả kiểm thử',enabled:false,revision:qaWarehouse.revision,create:false});
+qaWarehouse=kho.warehouses.find(item=>item.code==='QA-KHO');
+assert.equal(qaWarehouse.enabled,0);
+await post('warehouse/receipts/save',{create:true,warehouse:'QA-KHO',supplier:'QA-SUP',receivedDate:'2026-12-01',lines:[{sku:'QA-SKU',qtyExpected:1}]},422);
+kho=await post('warehouse/receipts/save',{create:false,code:qaKhoDraft.code,revision:qaKhoDraft.revision,warehouse:'QA-KHO',supplier:'QA-SUP',receivedDate:'2026-12-01',note:'Phiếu kho kiểm thử vô hiệu hóa (đã sửa).',lines:[{sku:'QA-SKU',qtyExpected:3}]});
+assert.ok(kho.goodsReceipts.some(item=>item.code===qaKhoDraft.code&&item.note==='Phiếu kho kiểm thử vô hiệu hóa (đã sửa).'));
+
+assert.equal(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first(),null);
+kho=await post('warehouse/receipts/save',{create:true,warehouse:'WH-MN',supplier:'QA-SUP',receivedDate:'2026-12-01',note:'Nhập hàng kiểm thử.',lines:[{sku:'QA-SKU',qtyExpected:20,unitCost:5000000}]});
 let whReceipt=kho.goodsReceipts.find(item=>item.note==='Nhập hàng kiểm thử.');
 assert.equal(whReceipt.status,'draft');
-await post('warehouse/receipts/save',{create:true,warehouse:'KHO-NAM',supplier:'QA-SUP',receivedDate:'2026-12-02',lines:[{sku:'QA-SKU',qtyExpected:0}]},422);
-await post('warehouse/receipts/save',{create:true,warehouse:'KHO-NAM',supplier:'QA-SUP',receivedDate:'2026-12-02',lines:[{sku:'UNKNOWN-SKU',qtyExpected:1}]},422);
-assert.equal(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first(),null);
+await post('warehouse/receipts/save',{create:true,warehouse:'WH-MN',supplier:'QA-SUP',receivedDate:'2026-12-02',lines:[{sku:'QA-SKU',qtyExpected:0}]},422);
+await post('warehouse/receipts/save',{create:true,warehouse:'WH-MN',supplier:'QA-SUP',receivedDate:'2026-12-02',lines:[{sku:'UNKNOWN-SKU',qtyExpected:1}]},422);
+assert.equal(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first(),null);
 
 kho=await post('warehouse/receipts/confirm',{code:whReceipt.code,revision:whReceipt.revision,lines:[{sku:'QA-SKU',qty:20}]});
 let whReceiptAfter=kho.goodsReceipts.find(item=>item.code===whReceipt.code);
 assert.equal(whReceiptAfter.status,'confirmed');
 assert.equal(whReceiptAfter.confirmed_by,'kho');
-assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,20);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,20);
 await post('warehouse/receipts/confirm',{code:whReceipt.code,revision:whReceiptAfter.revision},422);
 
-await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Vượt đơn.',lines:[{sku:'QA-SKU',qty:11}]},422);
-await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',issuedDate:'2026-12-01',note:'Xuất không đơn, vượt khả dụng.',lines:[{sku:'QA-SKU',qty:15}]},422);
+await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Vượt đơn.',lines:[{sku:'QA-SKU',qty:11}]},422);
+await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',issuedDate:'2026-12-01',note:'Xuất không đơn, vượt khả dụng.',lines:[{sku:'QA-SKU',qty:15}]},422);
 
-kho=await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Xuất đợt 1.',lines:[{sku:'QA-SKU',qty:4}]});
+kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Xuất đợt 1.',lines:[{sku:'QA-SKU',qty:4}]});
 let whIssue1=kho.goodsIssues.find(item=>item.note==='Xuất đợt 1.');
 assert.equal(whIssue1.status,'draft');
-assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,20);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,20);
 
 kho=await post('warehouse/issues/confirm',{code:whIssue1.code,revision:whIssue1.revision});
 let whIssue1After=kho.goodsIssues.find(item=>item.code===whIssue1.code);
 assert.equal(whIssue1After.status,'confirmed');
-assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,16);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,16);
 let whOrderAfterIssue1=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
 assert.equal(whOrderAfterIssue1.status,'partially_delivered');
 await post('warehouse/issues/confirm',{code:whIssue1.code,revision:whIssue1After.revision},422);
@@ -243,11 +272,11 @@ await role('manager');
 await post('sales-orders/status',{code:whOrderCode,revision:whOrderAfterIssue1.revision,status:'completed'},422);
 await role('kho');
 
-kho=await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',orderCode:whOrderCode,issuedDate:'2026-12-02',note:'Xuất đợt 2.',lines:[{sku:'QA-SKU',qty:6}]});
+kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',orderCode:whOrderCode,issuedDate:'2026-12-02',note:'Xuất đợt 2.',lines:[{sku:'QA-SKU',qty:6}]});
 let whIssue2=kho.goodsIssues.find(item=>item.note==='Xuất đợt 2.');
 kho=await post('warehouse/issues/confirm',{code:whIssue2.code,revision:whIssue2.revision});
 let whIssue2After=kho.goodsIssues.find(item=>item.code===whIssue2.code);
-assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,10);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,10);
 let whOrderAfterIssue2=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
 assert.equal(whOrderAfterIssue2.status,'completed');
 
@@ -255,41 +284,41 @@ kho=await post('warehouse/issues/cancel',{code:whIssue2.code,revision:whIssue2Af
 let whIssue2Reversed=kho.goodsIssues.find(item=>item.code===whIssue2.code);
 assert.equal(whIssue2Reversed.status,'confirmed');
 assert.equal(whIssue2Reversed.reversed_by,'kho');
-assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,16);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,16);
 let whOrderAfterReversal=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
 assert.equal(whOrderAfterReversal.status,'partially_delivered');
 await post('warehouse/issues/cancel',{code:whIssue2.code,revision:whIssue2Reversed.revision,reason:'Thử đảo lần 2.'},422);
 
-kho=await post('warehouse/issues/save',{create:true,warehouse:'KHO-NAM',issuedDate:'2026-12-02',note:'Phiếu xuất sẽ hủy.',lines:[{sku:'QA-SKU',qty:2}]});
+kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',issuedDate:'2026-12-02',note:'Phiếu xuất sẽ hủy.',lines:[{sku:'QA-SKU',qty:2}]});
 let whDraftIssue=kho.goodsIssues.find(item=>item.note==='Phiếu xuất sẽ hủy.');
 kho=await post('warehouse/issues/cancel',{code:whDraftIssue.code,revision:whDraftIssue.revision});
 let whDraftIssueAfter=kho.goodsIssues.find(item=>item.code===whDraftIssue.code);
 assert.equal(whDraftIssueAfter.status,'canceled');
-assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,16);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,16);
 
-kho=await post('warehouse/stocktakings/save',{create:true,warehouse:'KHO-NAM',takenDate:'2026-12-03',note:'Kiểm kê kiểm thử.',lines:[{sku:'QA-SKU',actualQty:18,reason:'Kiểm đếm lại.'}]});
+kho=await post('warehouse/stocktakings/save',{create:true,warehouse:'WH-MN',takenDate:'2026-12-03',note:'Kiểm kê kiểm thử.',lines:[{sku:'QA-SKU',actualQty:18,reason:'Kiểm đếm lại.'}]});
 let whStocktaking=kho.stocktakings.find(item=>item.note==='Kiểm kê kiểm thử.');
 assert.equal(whStocktaking.lines[0].system_qty,16);
 kho=await post('warehouse/stocktakings/confirm',{code:whStocktaking.code,revision:whStocktaking.revision});
 let whStocktakingAfter=kho.stocktakings.find(item=>item.code===whStocktaking.code);
 assert.equal(whStocktakingAfter.status,'confirmed');
-assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty,18);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,18);
 await post('warehouse/stocktakings/confirm',{code:whStocktaking.code,revision:whStocktakingAfter.revision},422);
 
-kho=await post('warehouse/min-levels/save',{warehouse:'KHO-NAM',sku:'QA-SKU',minQty:20,staleDays:30});
-let whStockRow=kho.stock.find(item=>item.warehouse==='KHO-NAM'&&item.sku==='QA-SKU');
+kho=await post('warehouse/min-levels/save',{warehouse:'WH-MN',sku:'QA-SKU',minQty:20,staleDays:30});
+let whStockRow=kho.stock.find(item=>item.warehouse==='WH-MN'&&item.sku==='QA-SKU');
 assert.equal(whStockRow.status,'low');
 assert.equal(whStockRow.minQty,20);
 assert.equal(whStockRow.actualQty,18);
 
-kho=await post('warehouse/opening-balance/save',{warehouse:'KHO-BAC',asOfDate:'2026-12-01',lines:[{sku:'QA-SKU',qty:50,unitCost:4800000}]});
-let whStockRowBac=kho.stock.find(item=>item.warehouse==='KHO-BAC'&&item.sku==='QA-SKU');
+kho=await post('warehouse/opening-balance/save',{warehouse:'WH-MB',asOfDate:'2026-12-01',lines:[{sku:'QA-SKU',qty:50,unitCost:4800000}]});
+let whStockRowBac=kho.stock.find(item=>item.warehouse==='WH-MB'&&item.sku==='QA-SKU');
 assert.equal(whStockRowBac.actualQty,50);
 assert.equal(whStockRowBac.openingQty,50);
-await post('warehouse/opening-balance/save',{warehouse:'KHO-BAC',asOfDate:'2026-12-01',lines:[{sku:'QA-SKU',qty:10}]},422);
+await post('warehouse/opening-balance/save',{warehouse:'WH-MB',asOfDate:'2026-12-01',lines:[{sku:'QA-SKU',qty:10}]},422);
 
 await role('lan');
-await post('warehouse/min-levels/save',{warehouse:'KHO-NAM',sku:'QA-SKU',minQty:5,staleDays:30},403);
+await post('warehouse/min-levels/save',{warehouse:'WH-MN',sku:'QA-SKU',minQty:5,staleDays:30},403);
 await post('warehouse/receipts/confirm',{code:whReceipt.code,revision:whReceiptAfter.revision},403);
 const staffWarehouseView=await expect(get(),200);
 assert.equal(staffWarehouseView.goodsReceipts.length,0);
@@ -300,8 +329,8 @@ assert.ok(staffStockRows.every(item=>Object.keys(item).sort().join(',')===['avai
 
 const whReconcile=await env.DB.prepare(
   "SELECT SUM(CASE WHEN direction='in' THEN qty ELSE -qty END) AS total FROM stock_movements WHERE warehouse=? AND sku=?"
-).bind('KHO-NAM','QA-SKU').first();
-const whBalance=await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first();
+).bind('WH-MN','QA-SKU').first();
+const whBalance=await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first();
 assert.equal(whBalance.qty,whReconcile.total);
 
 await role('admin');
@@ -311,7 +340,7 @@ await post('products/save',{code:'QA-SKU-DEMO-2',name:'SKU demo 2',group_code:gr
 await role('kho');
 
 const openingHeader='SKU,TenSanPham,DonViTinh,SoLuongTonBanDau,DonGiaVon,GhiChu';
-const openingImport=(kind,csv,{warehouse='KHO-NAM',asOfDate='2026-12-05',filename='ton-kho.csv'}={},status=200)=>
+const openingImport=(kind,csv,{warehouse='WH-MN',asOfDate='2026-12-05',filename='ton-kho.csv'}={},status=200)=>
   expect(call('/api/warehouse/opening-import/'+kind+'?warehouse='+warehouse+'&asOfDate='+asOfDate,{method:'POST',upload:csv,filename}),status);
 
 await openingImport('validate',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,30,120000,OK\r\n',{filename:'bad.txt'},400);
@@ -337,12 +366,12 @@ assert.equal(validPreview.valid,1);
 assert.equal(validPreview.needsFix,0);
 
 await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,30,120000,OK\r\nUNKNOWN-SKU,X,Cái,10,,\r\n',{},422);
-assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM opening_balances WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU-IMPORT').first()).n,0);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM opening_balances WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU-IMPORT').first()).n,0);
 
 const committed=await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,30,120000,Nhập từ Excel\r\n',{filename:'ton-kho-nam.csv'},201);
 assert.equal(committed.valid,1);
 assert.ok(committed.workspace.warehouseImports.some(item=>item.id===committed.importId));
-const importedRow=await env.DB.prepare('SELECT * FROM opening_balances WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU-IMPORT').first();
+const importedRow=await env.DB.prepare('SELECT * FROM opening_balances WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU-IMPORT').first();
 assert.equal(importedRow.source,'excel_import');
 assert.equal(importedRow.qty,30);
 assert.equal(importedRow.import_id,committed.importId);
@@ -354,14 +383,107 @@ assert.equal(importLog.valid_rows,1);
 await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,5,,\r\n',{},422);
 
 await role('lan');
-await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,5,,\r\n',{warehouse:'KHO-BAC'},403);
+await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,5,,\r\n',{warehouse:'WH-MB'},403);
 await expect(call('/templates/ton-kho-mau.csv'),403);
 await role('kho');
 await expect(call('/templates/ton-kho-mau.xlsx'),200);
 await expect(call('/templates/ton-kho-mau.csv'),200);
 
+const warehouseImportHeader='WarehouseCode,WarehouseName,Address,Description,Status';
+await role('lan');
+await expect(call('/api/warehouse/directory-import/validate',{method:'POST',upload:warehouseImportHeader+'\r\nQA-KHO-IMPORT,Kho kiểm thử Excel,Dia chi,,Hoat dong\r\n',filename:'kho.csv'}),403);
+await role('kho');
+await expect(call('/api/warehouse/directory-import/validate',{method:'POST',upload:'WarehouseCode,Status\r\nQA-KHO-IMPORT,Hoat dong\r\n',filename:'kho.csv'}),422);
+const whImportBadStatus=await expect(call('/api/warehouse/directory-import/validate',{method:'POST',upload:warehouseImportHeader+'\r\nQA-KHO-IMPORT,Kho kiểm thử Excel,Dia chi,,Trang thai la\r\n',filename:'kho.csv'}),200);
+assert.equal(whImportBadStatus.rows[0].status,'invalid');
+const whImportDup=await expect(call('/api/warehouse/directory-import/validate',{method:'POST',
+  upload:warehouseImportHeader+'\r\nQA-KHO-IMPORT,Kho A,,,Hoat dong\r\nQA-KHO-IMPORT,Kho B,,,Hoat dong\r\n',filename:'kho.csv'}),200);
+assert.equal(whImportDup.rows[1].status,'invalid');
+const whImportCommit=await expect(call('/api/warehouse/directory-import/commit',{method:'POST',
+  upload:warehouseImportHeader+'\r\nQA-KHO-IMPORT,Kho kiểm thử Excel,Dia chi test,Mo ta test,Hoat dong\r\n',filename:'kho.csv'}),201);
+assert.equal(whImportCommit.valid,1);
+const qaKhoImport=whImportCommit.workspace.warehouses.find(item=>item.code==='QA-KHO-IMPORT');
+assert.ok(qaKhoImport);
+assert.equal(qaKhoImport.enabled,1);
+assert.equal(qaKhoImport.branch,'BAC');
+assert.equal(qaKhoImport.address,'Dia chi test');
+
+const supplierImportHeader='SupplierCode,SupplierName,TaxCode,Phone,Address,ContactPerson,Status';
+await role('lan');
+await expect(call('/api/suppliers/import/validate',{method:'POST',upload:supplierImportHeader+'\r\nQA-SUP-IMPORT,NCC Excel,0101234999,0909000111,,,Hoat dong\r\n',filename:'ncc.csv'}),403);
+await role('kho');
+const supplierImportBadPhone=await expect(call('/api/suppliers/import/validate',{method:'POST',
+  upload:supplierImportHeader+'\r\nQA-SUP-IMPORT,NCC Excel,0101234999,bad,,,Hoat dong\r\n',filename:'ncc.csv'}),200);
+assert.equal(supplierImportBadPhone.rows[0].status,'invalid');
+const supplierImportCommit=await expect(call('/api/suppliers/import/commit',{method:'POST',
+  upload:supplierImportHeader+'\r\nQA-SUP-IMPORT,NCC Excel,0101234999,0909000111,Dia chi NCC,Nguyen Van A,Hoat dong\r\n',filename:'ncc.csv'}),201);
+const qaSupImport=supplierImportCommit.workspace.suppliers.find(item=>item.code==='QA-SUP-IMPORT');
+assert.equal(qaSupImport.tax_code,'0101234999');
+assert.equal(qaSupImport.enabled,1);
+
+const receiptWorkbook=(headerRows,detailRows)=>sheetsWorkbook([
+  ['Receipt_Header',[['ReceiptCode','ReceiptDate','SupplierCode','WarehouseCode','CreatedBy','Status','Note'],...headerRows]],
+  ['Receipt_Detail',[['ReceiptCode','SKU','ProductName','Unit','Quantity','UnitCost','Amount'],...detailRows]]
+]);
+await role('lan');
+await expect(call('/api/warehouse/receipts/import/validate',{method:'POST',
+  upload:receiptWorkbook([['QA-RCV-001','2026-12-06','QA-SUP','WH-MB','demo','Đã xác nhận','']],[['QA-RCV-001','QA-SKU-IMPORT','','Cái',25,100000,2500000]]),filename:'pn.xlsx'}),403);
+await role('kho');
+const receiptImportUnknownSku=await expect(call('/api/warehouse/receipts/import/validate',{method:'POST',
+  upload:receiptWorkbook([['QA-RCV-901','2026-12-06','QA-SUP','WH-MB','demo','Đã xác nhận','']],[['QA-RCV-901','UNKNOWN-SKU','','Cái',5,1000,5000]]),filename:'pn.xlsx'}),200);
+assert.equal(receiptImportUnknownSku.rows[0].status,'invalid');
+const receiptImportBadAmount=await expect(call('/api/warehouse/receipts/import/validate',{method:'POST',
+  upload:receiptWorkbook([['QA-RCV-902','2026-12-06','QA-SUP','WH-MB','demo','Đã xác nhận','']],[['QA-RCV-902','QA-SKU-IMPORT','','Cái',5,1000,9999]]),filename:'pn.xlsx'}),200);
+assert.equal(receiptImportBadAmount.rows[0].status,'invalid');
+const receiptImportCommit=await expect(call('/api/warehouse/receipts/import/commit',{method:'POST',
+  upload:receiptWorkbook([['QA-RCV-001','2026-12-06','QA-SUP','WH-MB','demo','Đã xác nhận','DEMO/MÔ PHỎNG']],
+    [['QA-RCV-001','QA-SKU-IMPORT','','Cái',25,100000,2500000]]),filename:'pn.xlsx'}),201);
+assert.equal(receiptImportCommit.valid,1);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MB','QA-SKU-IMPORT').first()).qty,25);
+const importedReceipt=await env.DB.prepare('SELECT status,note FROM goods_receipts WHERE code=?').bind('QA-RCV-001').first();
+assert.equal(importedReceipt.status,'confirmed');
+assert.ok(importedReceipt.note.includes('DEMO/MÔ PHỎNG'));
+await expect(call('/api/warehouse/receipts/import/commit',{method:'POST',
+  upload:receiptWorkbook([['QA-RCV-001','2026-12-06','QA-SUP','WH-MB','demo','Đã xác nhận','']],
+    [['QA-RCV-001','QA-SKU-IMPORT','','Cái',1,100000,100000]]),filename:'pn.xlsx'}),422);
+const receiptImportDraft=await expect(call('/api/warehouse/receipts/import/commit',{method:'POST',
+  upload:receiptWorkbook([['QA-RCV-003','2026-12-06','QA-SUP','WH-MB','demo','Nháp','']],
+    [['QA-RCV-003','QA-SKU-IMPORT','','Cái',5,100000,500000]]),filename:'pn.xlsx'}),201);
+assert.equal(receiptImportDraft.valid,1);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MB','QA-SKU-IMPORT').first()).qty,25);
+assert.equal((await env.DB.prepare('SELECT status FROM goods_receipts WHERE code=?').bind('QA-RCV-003').first()).status,'draft');
+
+const issueWorkbook=(headerRows,detailRows)=>sheetsWorkbook([
+  ['Issue_Header',[['IssueCode','IssueDate','WarehouseCode','SalesOrderCode','CreatedBy','Status','Note'],...headerRows]],
+  ['Issue_Detail',[['IssueCode','SKU','ProductName','Unit','Quantity','Note'],...detailRows]]
+]);
+const issueImportCommit=await expect(call('/api/warehouse/issues/import/commit',{method:'POST',
+  upload:issueWorkbook([['QA-ISS-001','2026-12-07','WH-MB','','demo','Đã xác nhận','']],
+    [['QA-ISS-001','QA-SKU-IMPORT','','Cái',10,'']]),filename:'px.xlsx'}),201);
+assert.equal(issueImportCommit.valid,1);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MB','QA-SKU-IMPORT').first()).qty,15);
+const issueImportNegative=await expect(call('/api/warehouse/issues/import/commit',{method:'POST',
+  upload:issueWorkbook([['QA-ISS-002','2026-12-07','WH-MB','','demo','Đã xác nhận','']],
+    [['QA-ISS-002','QA-SKU-IMPORT','','Cái',999,'']]),filename:'px.xlsx'}),422);
+assert.ok(issueImportNegative.error.startsWith('Phiếu QA-ISS-002:'));
+assert.equal(await env.DB.prepare('SELECT status FROM goods_issues WHERE code=?').bind('QA-ISS-002').first(),null);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MB','QA-SKU-IMPORT').first()).qty,15);
+
+const stocktakingWorkbook=(headerRows,detailRows)=>sheetsWorkbook([
+  ['Stocktaking_Header',[['StocktakingCode','StocktakingDate','WarehouseCode','CreatedBy','Status','Note'],...headerRows]],
+  ['Stocktaking_Detail',[['StocktakingCode','SKU','SystemQuantity','ActualQuantity','Difference','Reason'],...detailRows]]
+]);
+const stocktakingImportCommit=await expect(call('/api/warehouse/stocktakings/import/commit',{method:'POST',
+  upload:stocktakingWorkbook([['QA-STK-001','2026-12-08','WH-MB','demo','Đã xác nhận','']],
+    [['QA-STK-001','QA-SKU-IMPORT',999,20,0,'Kiểm kê kiểm thử Excel']]),filename:'kk.xlsx'}),201);
+assert.equal(stocktakingImportCommit.valid,1);
+assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MB','QA-SKU-IMPORT').first()).qty,20);
+const stocktakingLine=await env.DB.prepare('SELECT system_qty,actual_qty FROM stocktaking_lines WHERE stocktaking_code=?').bind('QA-STK-001').first();
+assert.equal(stocktakingLine.system_qty,15);
+assert.equal(stocktakingLine.actual_qty,20);
+
 const beforeDemoOrder=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
-const beforeDemoNamBalance=(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty;
+const beforeDemoNamBalance=(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty;
 
 kho=await post('warehouse/demo/generate',{});
 assert.ok(kho.warehouseDemoBatch);
@@ -387,7 +509,7 @@ assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM suppliers WHERE de
 assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM goods_receipts WHERE demo_batch=?').bind(demoBatchId).first()).n,0);
 assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM stock_movements WHERE demo_batch=?').bind(demoBatchId).first()).n,0);
 
-const namBalanceAfterClear=(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty;
+const namBalanceAfterClear=(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty;
 assert.equal(namBalanceAfterClear,beforeDemoNamBalance);
 
 await post('warehouse/demo/clear',{},404);
