@@ -57,11 +57,24 @@ Luồng cơ bản:
 1. **Nhập kho**: lập phiếu nhập (Nháp) → sửa số lượng/đơn giá → **Xác nhận** để cộng vào tồn thực tế. Phiếu đã xác nhận không sửa được; cần điều chỉnh thì dùng Kiểm kê.
 2. **Xuất kho**: lập phiếu xuất, có thể gắn với một đơn hàng bán đang ở trạng thái Đã xác nhận/Đang xử lý/Giao một phần (chỉ tạo được khi còn số lượng chưa xuất hết và còn tồn khả dụng) → **Xác nhận** để trừ tồn thực tế; đơn hàng liên quan tự chuyển sang Giao một phần hoặc Hoàn thành theo số đã xuất. Có thể xuất nhiều đợt cho một đơn. Phiếu đã xác nhận có thể **Đảo kho** để hoàn lại tồn và lùi trạng thái đơn hàng, vẫn giữ lịch sử.
 3. **Kiểm kê**: lập phiếu, nhập số lượng thực tế đếm được cho từng SKU → **Xác nhận** để tự tạo điều chỉnh tăng/giảm theo chênh lệch với tồn hệ thống.
-4. **Tồn đầu kỳ**: tại trang **Tồn kho**, dùng **Nhập tồn đầu kỳ** để ghi nhận tồn ban đầu theo kho/SKU (một lần duy nhất mỗi kho/SKU; dữ liệu đơn hàng đã nhập từ AMIS MISA trước đây không bị tính lại thành phiếu xuất).
+4. **Tồn đầu kỳ**: tại trang **Tồn kho**, dùng **Nhập tồn đầu kỳ** để ghi nhận tồn ban đầu theo kho/SKU bằng form nhiều dòng (một lần duy nhất mỗi kho/SKU; dữ liệu đơn hàng đã nhập từ AMIS MISA trước đây không bị tính lại thành phiếu xuất).
 
 Trang **Cảnh báo tồn kho** liệt kê sản phẩm hết hàng, dưới mức tồn tối thiểu và tồn lâu không phát sinh xuất kho (mức tối thiểu và số ngày tồn lâu thiết lập theo từng SKU tại trang Tồn kho hoặc Cảnh báo). Trang **Báo cáo kho** xuất Excel, CSV hoặc PDF.
 
-Giới hạn hiện tại: không có bảng giữ hàng riêng (số đang giữ tính động từ đơn hàng); không lưu trạng thái đã xem cảnh báo; nhập tồn đầu kỳ chỉ qua form nhiều dòng, không có import CSV hàng loạt; giá trị tồn kho chỉ tính được cho SKU có dữ liệu giá vốn (từ tồn đầu kỳ hoặc phiếu nhập đã xác nhận).
+### Nhập tồn đầu kỳ từ Excel
+
+Trang **Nhập tồn đầu kỳ từ Excel** (trong nhóm Quản lý kho, chỉ Nhân viên kho thao tác) cho phép nhập tồn ban đầu theo lô bằng tệp Excel hoặc CSV thay vì gõ tay từng dòng:
+
+1. Chọn **Kho** và **Ngày chốt tồn đầu kỳ**, tải tệp mẫu (`Tải tệp CSV mẫu` / `Tải mẫu Excel`).
+2. Điền dữ liệu theo đúng cột mẫu: `SKU` và `SoLuongTonBanDau` bắt buộc; `TenSanPham`, `DonViTinh` chỉ để đối chiếu (không dùng để liên kết sản phẩm); `DonGiaVon`, `GhiChu` tùy chọn.
+3. Chọn tệp, bấm **Kiểm tra tệp** để xem trước: tổng số dòng, số dòng hợp lệ và lỗi theo từng dòng (SKU không tồn tại trong danh mục, trùng SKU trong tệp, SKU đã có tồn đầu kỳ, số lượng không hợp lệ...). Hệ thống không tự tạo sản phẩm mới cho SKU chưa có trong danh mục.
+4. Sửa tệp nguồn nếu còn lỗi, chọn lại và kiểm tra lại. Khi mọi dòng hợp lệ, bấm **Xác nhận import** — toàn bộ dòng được ghi nhận trong một giao dịch (import có dòng lỗi sẽ không ghi bất kỳ dòng nào). Lịch sử các lần import được lưu lại để tra cứu.
+
+### Dữ liệu demo kho
+
+Khi chưa có dữ liệu tồn kho thật từ công ty, trang **Tổng quan kho** có thẻ **Tạo dữ liệu demo mới** (chỉ Nhân viên kho) để sinh một đợt dữ liệu mô phỏng (một nhà cung cấp, một số phiếu nhập/xuất) dựa trên các SKU đã có sẵn trong danh mục sản phẩm, đủ để xem thử Dashboard, Cảnh báo và Báo cáo kho hoạt động. Dữ liệu demo được đánh dấu rõ bằng nhãn "Demo" trong các bảng, không gắn với đơn hàng bán thật, và xóa sạch bất cứ lúc nào bằng nút **Xóa dữ liệu demo** mà không ảnh hưởng dữ liệu thật đang có. Chỉ có một đợt demo hoạt động tại một thời điểm.
+
+Giới hạn hiện tại: không có bảng giữ hàng riêng (số đang giữ tính động từ đơn hàng); không lưu trạng thái đã xem cảnh báo; Excel chỉ nhập được tồn đầu kỳ, không tạo/sửa sản phẩm, nhà cung cấp hay kho; giá trị tồn kho chỉ tính được cho SKU có dữ liệu giá vốn (từ tồn đầu kỳ hoặc phiếu nhập đã xác nhận).
 
 ## Đưa mã lên GitHub riêng tư
 

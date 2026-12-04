@@ -75,7 +75,8 @@ const navigation = {
   overview: { title: 'Tổng quan', heading: 'Tổng quan kinh doanh', caption: 'Theo dõi doanh số, đơn hàng và hành vi mua hàng.', icon: 'grid' },
   orders: { title: 'Giao dịch bán hàng', heading: 'Giao dịch bán hàng', caption: 'Tra cứu đơn hàng và các dòng sản phẩm theo phạm vi được cấp.', icon: 'orders' },
   rfm: { title: 'Phân khúc RFM', heading: 'Phân khúc khách hàng RFM', caption: 'Nhận diện khách hàng trung thành, mới và có nguy cơ rời bỏ.', icon: 'users' },
-  import: { title: 'Nhập dữ liệu', heading: 'Nhập dữ liệu bán hàng', caption: 'Kiểm tra và lưu tệp bán hàng đã chuẩn hóa vào hệ thống demo.', icon: 'upload' }
+  import: { title: 'Nhập dữ liệu', heading: 'Nhập dữ liệu bán hàng', caption: 'Kiểm tra và lưu tệp bán hàng đã chuẩn hóa vào hệ thống demo.', icon: 'upload' },
+  warehouseImport: { title: 'Nhập tồn đầu kỳ từ Excel', heading: 'Nhập tồn đầu kỳ từ Excel', caption: 'Tải file mẫu, kiểm tra và xác nhận import tồn kho ban đầu theo SKU.', icon: 'upload' }
 };
 const palette = ['var(--brand)', '#b1445c', '#6e537f', '#be792e', '#6679a0'];
 function groupColor(name) {
@@ -101,7 +102,7 @@ const riskLevels = [
   { id: 'insufficient', label: 'Chưa đủ dữ liệu', color: '#9aa3ad' }
 ];
 
-const state = { sectionOpen:new Set(), screens:{}, page: 'overview', data: null, filters: null, rfmDate: '', groupBy: 'month', revenueGroupBy: 'month', productGroupBy: 'month', productFilters: { group: '', product: '', sku: '', unit: '' }, customerGroupBy: 'month', customerRfmLookup: null, customerRfmLoading: false, rfmPeriodsData: new Map(), rfmPeriodsLoading: false, segment: '', orderPage: 1, rfmPage: 1, search: '', menu: false, upload: {} };
+const state = { sectionOpen:new Set(), screens:{}, page: 'overview', data: null, filters: null, rfmDate: '', groupBy: 'month', revenueGroupBy: 'month', productGroupBy: 'month', productFilters: { group: '', product: '', sku: '', unit: '' }, customerGroupBy: 'month', customerRfmLookup: null, customerRfmLoading: false, rfmPeriodsData: new Map(), rfmPeriodsLoading: false, segment: '', orderPage: 1, rfmPage: 1, search: '', menu: false, upload: {}, whUpload: {} };
 
 async function api(path, options) {
   const response = await fetch(path, { credentials: 'same-origin', ...options });
@@ -1163,25 +1164,28 @@ function render() {
   renderMain();
 }
 
-function pickFile(file) {
+function pickFile(file, slot = 'upload') {
   if (!file) return;
-  state.upload = {};
+  state[slot] = {};
   if (!/\.(csv|xlsx)$/i.test(file.name) || file.size > 1024 * 1024) {
-    state.upload.error = new Error('Hãy chọn tệp .csv hoặc .xlsx có kích thước tối đa 1 MB.');
+    state[slot].error = new Error('Hãy chọn tệp .csv hoặc .xlsx có kích thước tối đa 1 MB.');
   } else {
-    state.upload.file = file;
+    state[slot].file = file;
   }
   renderMain();
 }
 
-async function processFile(kind) {
-  const upload = state.upload;
+async function processFile(kind, options = {}) {
+  const slot = options.slot ?? 'upload';
+  const buildPath = options.buildPath ?? (kind => '/api/import/' + kind);
+  const successMessage = options.successMessage ?? (result => 'Đã nhập ' + result.valid + ' dòng từ ' + result.orderCount + ' đơn hàng. Dashboard đã cập nhật.');
+  const upload = state[slot];
   if (!upload.file || upload.busy || (kind === 'commit' && (!upload.summary || upload.summary.needsFix))) return;
   upload.error = null;
   upload.busy = kind;
   renderMain();
   try {
-    const result = await api('/api/import/' + kind, {
+    const result = await api(buildPath(kind), {
       method: 'POST',
       headers: { 'Content-Type':upload.file.type || 'application/octet-stream', 'X-DKB-Request': '1', 'X-DKB-Filename': encodeURIComponent(upload.file.name) },
       body: upload.file
@@ -1190,8 +1194,8 @@ async function processFile(kind) {
       upload.summary = result;
     } else {
       installData(result.workspace, false);
-      state.upload = { message: 'Đã nhập ' + result.valid + ' dòng từ ' + result.orderCount + ' đơn hàng. Dashboard đã cập nhật.' };
-      notify(state.upload.message);
+      state[slot] = { message: successMessage(result) };
+      notify(state[slot].message);
     }
   } catch (error) {
     upload.error = error;
@@ -1362,6 +1366,10 @@ main.addEventListener('change', event => {
     pickFile(files[0]);
     return;
   }
+  if (id === 'wh-opening-file') {
+    pickFile(files[0], 'whUpload');
+    return;
+  }
   const productIds = ['pfilter-range','pdate-start','pdate-end','pfilter-branch','pfilter-group','pfilter-product','pfilter-sku','pfilter-unit'];
   if (productIds.includes(id)) {
     const f = state.filters, pf = state.productFilters;
@@ -1433,20 +1441,22 @@ main.addEventListener('input', event => {
 });
 
 main.addEventListener('dragover', event => {
-  const drop = event.target.closest('#dropzone');
-  if (!drop || state.upload.busy) return;
+  const drop = event.target.closest('#dropzone,#wh-dropzone');
+  const slot = drop?.id === 'wh-dropzone' ? 'whUpload' : 'upload';
+  if (!drop || state[slot].busy) return;
   event.preventDefault();
   drop.classList.add('dragging');
 });
 main.addEventListener('dragleave', event => {
-  const drop = event.target.closest('#dropzone');
+  const drop = event.target.closest('#dropzone,#wh-dropzone');
   if (drop && !drop.contains(event.relatedTarget)) drop.classList.remove('dragging');
 });
 main.addEventListener('drop', event => {
-  const drop = event.target.closest('#dropzone');
+  const drop = event.target.closest('#dropzone,#wh-dropzone');
   if (!drop) return;
   event.preventDefault();
-  if (!state.upload.busy) pickFile(event.dataTransfer.files[0]);
+  const slot = drop.id === 'wh-dropzone' ? 'whUpload' : 'upload';
+  if (!state[slot].busy) pickFile(event.dataTransfer.files[0], slot);
 });
 
 const chartReadouts = [

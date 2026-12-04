@@ -443,6 +443,15 @@ async function api(request, db, url, visitor) {
     await persistImport(db,filename,result,account);
     return json({...summary,workspace:await readBusinessWorkspace(db,account)},201);
   }
+  if (method==='POST' && (route==='/api/warehouse/opening-import/validate' || route==='/api/warehouse/opening-import/commit')) {
+    const warehouse=url.searchParams.get('warehouse') ?? '';
+    const asOfDate=url.searchParams.get('asOfDate') ?? '';
+    const {filename,csv}=await importBody(request);
+    const directory=await catalog(db);
+    if (route==='/api/warehouse/opening-import/validate') return json(await previewOpeningBalanceImport(db,account,directory,warehouse,asOfDate,csv));
+    const result=await commitOpeningBalanceImport(db,account,directory,warehouse,asOfDate,filename,csv);
+    return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
+  }
   if (method==='GET' && route==='/api/rfm/preview') return json(await previewRfm(db,account,await catalog(db)));
   if (method==='GET' && route==='/api/rfm/run') return json(await readRfmRun(db,account,await catalog(db),url.searchParams.get('id')));
   if (method==='POST' && [
@@ -453,7 +462,8 @@ async function api(request, db, url, visitor) {
     '/api/suppliers/save','/api/warehouse/receipts/save','/api/warehouse/receipts/confirm','/api/warehouse/receipts/cancel',
     '/api/warehouse/issues/save','/api/warehouse/issues/confirm','/api/warehouse/issues/cancel',
     '/api/warehouse/stocktakings/save','/api/warehouse/stocktakings/confirm','/api/warehouse/stocktakings/cancel',
-    '/api/warehouse/min-levels/save','/api/warehouse/opening-balance/save'
+    '/api/warehouse/min-levels/save','/api/warehouse/opening-balance/save',
+    '/api/warehouse/demo/generate','/api/warehouse/demo/clear'
   ].includes(route)) {
     const data=await jsonBody(request);
     if (route==='/api/account/save') await setAccount(db,account,data);
@@ -489,6 +499,8 @@ async function api(request, db, url, visitor) {
       if (route==='/api/warehouse/stocktakings/cancel') await cancelStocktaking(db,account,data);
       if (route==='/api/warehouse/min-levels/save') await saveMinLevel(db,account,directory,data);
       if (route==='/api/warehouse/opening-balance/save') await saveOpeningBalance(db,account,directory,data);
+      if (route==='/api/warehouse/demo/generate') await generateWarehouseDemo(db,account,directory,data);
+      if (route==='/api/warehouse/demo/clear') await clearWarehouseDemo(db,account,data);
     }
     const updated=await findAccount(db,account.username);
     if (updated.auth_version !== account.auth_version) {
@@ -523,7 +535,11 @@ export default {
       if (url.pathname.startsWith('/templates/')) {
         const signedIn=await readSession(env.DB,request,visitor);
         if (!signedIn || signedIn.account.must_change_password) throw new HttpError(401,'Đăng nhập để tải tệp mẫu.');
-        if (!baseView(signedIn.account).canImport) throw new HttpError(403,'Tài khoản chưa có quyền nhập dữ liệu.');
+        const warehouseTemplate=url.pathname.startsWith('/templates/ton-kho-mau');
+        const profile=baseView(signedIn.account);
+        if (warehouseTemplate ? !profile.canWarehouseOps : !profile.canImport) {
+          throw new HttpError(403,warehouseTemplate ? 'Tài khoản chưa có quyền thao tác kho.' : 'Tài khoản chưa có quyền nhập dữ liệu.');
+        }
       }
       if (request.method !== 'GET') throw new HttpError(405, 'Phương thức không được hỗ trợ.');
       switch (url.pathname) {
@@ -537,6 +553,14 @@ export default {
         case '/templates/ban-hang-mau.csv':
           return respond('\uFEFF' + sampleCsv, 'text/csv; charset=utf-8', 200, {
             'Content-Disposition': 'attachment; filename="dai-kinh-bac-ban-hang-mau.csv"'
+          });
+        case '/templates/ton-kho-mau.xlsx':
+          return respond(makeWorkbook(openingBalanceTemplateRows), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 200, {
+            'Content-Disposition': 'attachment; filename="dai-kinh-bac-ton-kho-mau.xlsx"'
+          });
+        case '/templates/ton-kho-mau.csv':
+          return respond('\uFEFF' + openingBalanceTemplateCsv, 'text/csv; charset=utf-8', 200, {
+            'Content-Disposition': 'attachment; filename="dai-kinh-bac-ton-kho-mau.csv"'
           });
         default: throw new HttpError(404, 'Không tìm thấy trang.');
       }

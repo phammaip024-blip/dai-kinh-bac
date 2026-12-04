@@ -304,6 +304,94 @@ const whReconcile=await env.DB.prepare(
 const whBalance=await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first();
 assert.equal(whBalance.qty,whReconcile.total);
 
+await role('admin');
+await post('products/save',{code:'QA-SKU-IMPORT',name:'SKU nhập Excel',group_code:group.code,unit:'Cái',specs:'',enabled:true,create:true});
+await post('products/save',{code:'QA-SKU-DEMO-1',name:'SKU demo 1',group_code:group.code,unit:'Cái',specs:'',enabled:true,create:true});
+await post('products/save',{code:'QA-SKU-DEMO-2',name:'SKU demo 2',group_code:group.code,unit:'Cái',specs:'',enabled:true,create:true});
+await role('kho');
+
+const openingHeader='SKU,TenSanPham,DonViTinh,SoLuongTonBanDau,DonGiaVon,GhiChu';
+const openingImport=(kind,csv,{warehouse='KHO-NAM',asOfDate='2026-12-05',filename='ton-kho.csv'}={},status=200)=>
+  expect(call('/api/warehouse/opening-import/'+kind+'?warehouse='+warehouse+'&asOfDate='+asOfDate,{method:'POST',upload:csv,filename}),status);
+
+await openingImport('validate',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,30,120000,OK\r\n',{filename:'bad.txt'},400);
+await openingImport('validate','SKU,TenSanPham,DonViTinh,DonGiaVon,GhiChu\r\nQA-SKU-IMPORT,X,Cái,120000,OK\r\n',{},422);
+
+const unknownSkuPreview=await openingImport('validate',openingHeader+'\r\nUNKNOWN-SKU,X,Cái,10,,\r\n');
+assert.equal(unknownSkuPreview.rows[0].status,'unknown_sku');
+assert.equal(unknownSkuPreview.unknownSku,1);
+assert.equal(unknownSkuPreview.valid,0);
+
+const dupSkuPreview=await openingImport('validate',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,10,,\r\nQA-SKU-IMPORT,X,Cái,20,,\r\n');
+assert.equal(dupSkuPreview.rows[1].status,'duplicate_sku');
+assert.equal(dupSkuPreview.duplicateSku,1);
+
+const negQtyPreview=await openingImport('validate',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,-5,,\r\n');
+assert.equal(negQtyPreview.rows[0].status,'invalid_qty');
+
+const emptyQtyPreview=await openingImport('validate',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,,,\r\n');
+assert.equal(emptyQtyPreview.rows[0].status,'invalid_qty');
+
+const validPreview=await openingImport('validate',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,30,120000,Nhập từ Excel\r\n');
+assert.equal(validPreview.valid,1);
+assert.equal(validPreview.needsFix,0);
+
+await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,30,120000,OK\r\nUNKNOWN-SKU,X,Cái,10,,\r\n',{},422);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM opening_balances WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU-IMPORT').first()).n,0);
+
+const committed=await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,30,120000,Nhập từ Excel\r\n',{filename:'ton-kho-nam.csv'},201);
+assert.equal(committed.valid,1);
+assert.ok(committed.workspace.warehouseImports.some(item=>item.id===committed.importId));
+const importedRow=await env.DB.prepare('SELECT * FROM opening_balances WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU-IMPORT').first();
+assert.equal(importedRow.source,'excel_import');
+assert.equal(importedRow.qty,30);
+assert.equal(importedRow.import_id,committed.importId);
+const importLog=await env.DB.prepare('SELECT * FROM warehouse_imports WHERE id=?').bind(committed.importId).first();
+assert.equal(importLog.filename,'ton-kho-nam.csv');
+assert.equal(importLog.total_rows,1);
+assert.equal(importLog.valid_rows,1);
+
+await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,5,,\r\n',{},422);
+
+await role('lan');
+await openingImport('commit',openingHeader+'\r\nQA-SKU-IMPORT,X,Cái,5,,\r\n',{warehouse:'KHO-BAC'},403);
+await expect(call('/templates/ton-kho-mau.csv'),403);
+await role('kho');
+await expect(call('/templates/ton-kho-mau.xlsx'),200);
+await expect(call('/templates/ton-kho-mau.csv'),200);
+
+const beforeDemoOrder=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
+const beforeDemoNamBalance=(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty;
+
+kho=await post('warehouse/demo/generate',{});
+assert.ok(kho.warehouseDemoBatch);
+const demoBatchId=kho.warehouseDemoBatch.id;
+assert.ok(kho.suppliers.some(item=>item.demo_batch===demoBatchId));
+assert.ok(kho.goodsReceipts.some(item=>item.demo_batch===demoBatchId));
+
+await post('warehouse/demo/generate',{},422);
+
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM goods_issues WHERE demo_batch IS NOT NULL AND order_code IS NOT NULL').first()).n,0);
+const orderDuringDemo=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
+assert.equal(orderDuringDemo.status,beforeDemoOrder.status);
+assert.equal(orderDuringDemo.revision,beforeDemoOrder.revision);
+
+await role('manager');
+await post('warehouse/demo/generate',{},403);
+await role('kho');
+
+kho=await post('warehouse/demo/clear',{});
+assert.equal(kho.warehouseDemoBatch,null);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM warehouse_demo_batches').first()).n,0);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM suppliers WHERE demo_batch=?').bind(demoBatchId).first()).n,0);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM goods_receipts WHERE demo_batch=?').bind(demoBatchId).first()).n,0);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM stock_movements WHERE demo_batch=?').bind(demoBatchId).first()).n,0);
+
+const namBalanceAfterClear=(await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('KHO-NAM','QA-SKU').first()).qty;
+assert.equal(namBalanceAfterClear,beforeDemoNamBalance);
+
+await post('warehouse/demo/clear',{},404);
+
 await role('manager');
 
 await post('payments/save',{order:'DKB-202611-009',date:'2026-11-30',amount:1000,method:'transfer'},403);

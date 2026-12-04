@@ -5,6 +5,11 @@ const branches = [{code:'BAC',name:'Miền Bắc'},{code:'NAM',name:'Miền Nam'
 const branchWarehouse = {BAC:'KHO-BAC',NAM:'KHO-NAM'};
 const warehouseList = branches.map(branch => ({code:branchWarehouse[branch.code],name:'Kho '+branch.name,branch:branch.code}));
 const allowedWarehouse = code => warehouseList.some(item => item.code === code);
+const openingBalanceTemplateRows = [
+  ['SKU','TenSanPham','DonViTinh','SoLuongTonBanDau','DonGiaVon','GhiChu'],
+  ['MA-SKU-VI-DU','Tên sản phẩm (chỉ để đối chiếu; không dùng để liên kết)','Cái','100','150000','Xóa dòng ví dụ này trước khi nhập dữ liệu thật.']
+];
+const openingBalanceTemplateCsv = openingBalanceTemplateRows.map(row => row.join(',')).join('\r\n') + '\r\n';
 const sectors = ['Sản xuất','Thương mại','Chế tạo máy','Dịch vụ kỹ thuật','Khác'];
 const paymentMethods = { transfer:'Chuyển khoản', cash:'Tiền mặt', other:'Khác' };
 const orderStatuses = { pending:'Mới', confirmed:'Đã xác nhận', completed:'Hoàn thành', canceled:'Đã hủy' };
@@ -247,6 +252,8 @@ async function readBusinessWorkspace(db,account) {
     stock:profile.canWarehouseFull ? await warehouseStockRows(db,directory)
       : profile.canWarehouseBasic ? (await warehouseStockRows(db,directory)).map(row => ({sku:row.sku,name:row.name,available:row.available,status:row.status}))
       : [],
+    warehouseImports:profile.canWarehouseFull ? await dbRows(db,'SELECT * FROM warehouse_imports ORDER BY created_at DESC LIMIT 200') : [],
+    warehouseDemoBatch:profile.canWarehouseFull ? await db.prepare('SELECT * FROM warehouse_demo_batches ORDER BY created_at DESC LIMIT 1').first() : null,
     accounts:account.role === 'admin' ? [...users.values()].map(({username,name,role,enabled,import_allowed,analyze_allowed,password_hash}) => ({
       username,name,role,enabled,import_allowed,analyze_allowed,passwordSet:!!password_hash,passwordRequest:requestsByUser.get(username) ?? null
     })) : [],
@@ -266,7 +273,7 @@ const fieldsByTable = {
   quotes:['code','customer','created','expires','creator','status','lines','note','total','payment_terms','delivery_terms','revision'],
   customer_requests:['code','customer','product','qty_expected','note','received_date','status','assignee','creator','created','revision'],
   analytics_settings:['id','value','revision'],
-  suppliers:['code','name','contact','phone','email','address','enabled','revision']
+  suppliers:['code','name','contact','phone','email','address','enabled','revision','demo_batch']
 };
 async function saveRecord(db,table,record,previous,actor,action,note='',extras=[]) {
   const fields = fieldsByTable[table];
@@ -765,10 +772,10 @@ async function cancelOrder(db,account,directory,data) {
   await db.batch([auditRow(db,account.username,'Hủy đơn hàng',code,asText(data.reason,250))]);
 }
 
-function pushStockMovement(db,statements,{warehouse,sku,direction,qty,reason,refTable,refCode,actor}) {
+function pushStockMovement(db,statements,{warehouse,sku,direction,qty,reason,refTable,refCode,actor,demoBatch=null}) {
   const at = nowIso();
-  statements.push(db.prepare('INSERT INTO stock_movements(id,warehouse,sku,direction,qty,reason,ref_table,ref_code,at,actor) VALUES (?,?,?,?,?,?,?,?,?,?)')
-    .bind(crypto.randomUUID(),warehouse,sku,direction,qty,reason,refTable,refCode,at,actor));
+  statements.push(db.prepare('INSERT INTO stock_movements(id,warehouse,sku,direction,qty,reason,ref_table,ref_code,at,actor,demo_batch) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+    .bind(crypto.randomUUID(),warehouse,sku,direction,qty,reason,refTable,refCode,at,actor,demoBatch));
   const delta = direction === 'in' ? qty : -qty;
   statements.push(db.prepare(`INSERT INTO inventory_balance(warehouse,sku,qty,updated_at) VALUES (?,?,?,?)
     ON CONFLICT(warehouse,sku) DO UPDATE SET qty=inventory_balance.qty+?,updated_at=excluded.updated_at`)
@@ -835,7 +842,8 @@ async function updateSupplier(db,account,data) {
     throw new HttpError(422,'Hãy kiểm tra tên, số điện thoại và email nhà cung cấp.');
   }
   return saveRecord(db,'suppliers',{
-    code,name,contact:asText(data.contact),phone,email,address:asText(data.address,250),enabled:data.enabled ? 1 : 0
+    code,name,contact:asText(data.contact),phone,email,address:asText(data.address,250),enabled:data.enabled ? 1 : 0,
+    demo_batch:current?.demo_batch ?? (typeof data.demoBatch === 'string' ? data.demoBatch : null)
   },current?.revision,account.username,current ? 'Cập nhật nhà cung cấp' : 'Thêm nhà cung cấp');
 }
 
@@ -887,8 +895,8 @@ async function updateGoodsReceipt(db,account,directory,data) {
   const revision = crypto.randomUUID();
   const statements = [];
   if (!current) {
-    statements.push(db.prepare('INSERT INTO goods_receipts(code,warehouse,supplier,received_date,creator,status,note,revision) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(code,data.warehouse,supplier.code,data.receivedDate,account.username,'draft',note,revision));
+    statements.push(db.prepare('INSERT INTO goods_receipts(code,warehouse,supplier,received_date,creator,status,note,revision,demo_batch) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(code,data.warehouse,supplier.code,data.receivedDate,account.username,'draft',note,revision,typeof data.demoBatch === 'string' ? data.demoBatch : null));
   } else {
     statements.push(db.prepare(`UPDATE goods_receipts SET warehouse=?,supplier=?,received_date=?,note=?,revision=?
       WHERE code=? AND revision=? AND status='draft'`).bind(data.warehouse,supplier.code,data.receivedDate,note,revision,code,current.revision));
@@ -924,7 +932,7 @@ async function confirmGoodsReceipt(db,account,directory,data) {
     statements.push(db.prepare('UPDATE goods_receipt_lines SET qty_received=? WHERE receipt_code=? AND line_code=?').bind(qtyReceived,code,line.line_code));
     if (qtyReceived > 0) {
       pushStockMovement(db,statements,{warehouse:current.warehouse,sku:line.sku,direction:'in',qty:qtyReceived,
-        reason:'receipt',refTable:'goods_receipts',refCode:code,actor:account.username});
+        reason:'receipt',refTable:'goods_receipts',refCode:code,actor:account.username,demoBatch:current.demo_batch});
     }
   }
   statements.push(auditRow(db,account.username,'Xác nhận nhập kho',code));
@@ -1006,8 +1014,8 @@ async function updateGoodsIssue(db,account,directory,data) {
   const revision = crypto.randomUUID();
   const statements = [];
   if (!current) {
-    statements.push(db.prepare('INSERT INTO goods_issues(code,warehouse,order_code,issued_date,creator,status,note,revision) VALUES (?,?,?,?,?,?,?,?)')
-      .bind(code,data.warehouse,orderCode,data.issuedDate,account.username,'draft',note,revision));
+    statements.push(db.prepare('INSERT INTO goods_issues(code,warehouse,order_code,issued_date,creator,status,note,revision,demo_batch) VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(code,data.warehouse,orderCode,data.issuedDate,account.username,'draft',note,revision,typeof data.demoBatch === 'string' ? data.demoBatch : null));
   } else {
     statements.push(db.prepare(`UPDATE goods_issues SET warehouse=?,order_code=?,issued_date=?,note=?,revision=?
       WHERE code=? AND revision=? AND status='draft'`).bind(data.warehouse,orderCode,data.issuedDate,note,revision,code,current.revision));
@@ -1040,7 +1048,7 @@ async function confirmGoodsIssue(db,account,directory,data) {
   for (const line of current.lines) {
     statements.push(ensureLegacyProduct(db,line.sku,directory.productMap.get(line.sku)));
     pushStockMovement(db,statements,{warehouse:current.warehouse,sku:line.sku,direction:'out',qty:line.qty,
-      reason:'issue',refTable:'goods_issues',refCode:code,actor:account.username});
+      reason:'issue',refTable:'goods_issues',refCode:code,actor:account.username,demoBatch:current.demo_batch});
   }
   if (current.order_code) statements.push(...await orderStatusAfterIssueStatements(db,current.order_code));
   statements.push(auditRow(db,account.username,'Xác nhận xuất kho',code));
@@ -1077,7 +1085,7 @@ async function cancelGoodsIssue(db,account,data) {
   const statements = [];
   for (const line of current.lines) {
     pushStockMovement(db,statements,{warehouse:current.warehouse,sku:line.sku,direction:'in',qty:line.qty,
-      reason:'issue_reversal',refTable:'goods_issues',refCode:code,actor:account.username});
+      reason:'issue_reversal',refTable:'goods_issues',refCode:code,actor:account.username,demoBatch:current.demo_batch});
   }
   if (current.order_code) statements.push(...await orderStatusAfterIssueStatements(db,current.order_code));
   statements.push(auditRow(db,account.username,'Đảo kho phiếu xuất',code,asText(data.reason,250)));
@@ -1126,8 +1134,8 @@ async function updateStocktaking(db,account,directory,data) {
   const revision = crypto.randomUUID();
   const statements = [];
   if (!current) {
-    statements.push(db.prepare('INSERT INTO stocktakings(code,warehouse,taken_date,creator,status,note,revision) VALUES (?,?,?,?,?,?,?)')
-      .bind(code,data.warehouse,data.takenDate,account.username,'draft',note,revision));
+    statements.push(db.prepare('INSERT INTO stocktakings(code,warehouse,taken_date,creator,status,note,revision,demo_batch) VALUES (?,?,?,?,?,?,?,?)')
+      .bind(code,data.warehouse,data.takenDate,account.username,'draft',note,revision,typeof data.demoBatch === 'string' ? data.demoBatch : null));
   } else {
     statements.push(db.prepare(`UPDATE stocktakings SET warehouse=?,taken_date=?,note=?,revision=? WHERE code=? AND revision=? AND status='draft'`)
       .bind(data.warehouse,data.takenDate,note,revision,code,current.revision));
@@ -1162,7 +1170,7 @@ async function confirmStocktaking(db,account,directory,data) {
     if (diff === 0) continue;
     statements.push(ensureLegacyProduct(db,line.sku,directory.productMap.get(line.sku)));
     pushStockMovement(db,statements,{warehouse:current.warehouse,sku:line.sku,direction:diff>0?'in':'out',qty:Math.abs(diff),
-      reason:diff>0?'adjustment_in':'adjustment_out',refTable:'stocktakings',refCode:code,actor:account.username});
+      reason:diff>0?'adjustment_in':'adjustment_out',refTable:'stocktakings',refCode:code,actor:account.username,demoBatch:current.demo_batch});
   }
   statements.push(auditRow(db,account.username,'Xác nhận kiểm kê',code));
   try {
@@ -1196,12 +1204,72 @@ async function saveMinLevel(db,account,directory,data) {
   if (!directory.productMap.get(sku)) throw new HttpError(422,'SKU không tồn tại trong danh mục sản phẩm.');
   const minQty = asInteger(data.minQty,0,10000000);
   const staleDays = asInteger(data.staleDays,1,3650);
-  await db.prepare(`INSERT INTO stock_min_levels(warehouse,sku,min_qty,stale_days,updated_by,updated_at) VALUES (?,?,?,?,?,?)
-    ON CONFLICT(warehouse,sku) DO UPDATE SET min_qty=excluded.min_qty,stale_days=excluded.stale_days,updated_by=excluded.updated_by,updated_at=excluded.updated_at`)
-    .bind(data.warehouse,sku,minQty,staleDays,account.username,nowIso()).run();
+  const demoBatch = typeof data.demoBatch === 'string' ? data.demoBatch : null;
+  await db.prepare(`INSERT INTO stock_min_levels(warehouse,sku,min_qty,stale_days,updated_by,updated_at,demo_batch) VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(warehouse,sku) DO UPDATE SET min_qty=excluded.min_qty,stale_days=excluded.stale_days,updated_by=excluded.updated_by,updated_at=excluded.updated_at,demo_batch=excluded.demo_batch`)
+    .bind(data.warehouse,sku,minQty,staleDays,account.username,nowIso(),demoBatch).run();
   await db.batch([auditRow(db,account.username,'Thiết lập mức tồn tối thiểu',sku,data.warehouse+': tối thiểu '+minQty+', tồn lâu sau '+staleDays+' ngày')]);
 }
 
+function cleanOpeningText(value,limit) {
+  const text = typeof value === 'string' ? value.trim() : (value === null || value === undefined ? '' : String(value).trim());
+  if (text.length > limit || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(text)) return text.slice(0,limit);
+  return text;
+}
+function classifyOpeningBalanceRow(directory,existingSkus,seenSkus,raw,line) {
+  const skuRaw = typeof raw.sku === 'string' ? raw.sku.trim().toUpperCase() : '';
+  const name = cleanOpeningText(raw.name,200);
+  const unit = cleanOpeningText(raw.unit,40);
+  const note = cleanOpeningText(raw.note,250);
+  const base = {line,sku:skuRaw,name,unit,qty:null,unitCost:null,note};
+  if (!skuRaw || !isCode(skuRaw)) return {...base,status:'invalid_sku',message:'Dòng '+line+': thiếu mã SKU hoặc SKU không hợp lệ.'};
+  const product = directory.productMap.get(skuRaw);
+  if (!product) return {...base,status:'unknown_sku',message:'SKU '+skuRaw+' không tồn tại trong danh mục sản phẩm.'};
+  const resolved = {...base,name:product.name,unit:product.unit};
+  if (seenSkus.has(skuRaw)) return {...resolved,status:'duplicate_sku',message:'SKU '+skuRaw+' bị trùng trong lần nhập này.'};
+  if (existingSkus.has(skuRaw)) return {...resolved,status:'already_exists',message:'SKU '+skuRaw+' đã có tồn đầu kỳ. Hãy dùng Kiểm kê để điều chỉnh.'};
+  const qty = Number(raw.qty);
+  if (raw.qty === '' || raw.qty === null || raw.qty === undefined || !Number.isSafeInteger(qty) || qty < 1 || qty > 10000000) {
+    return {...resolved,status:'invalid_qty',message:'Số lượng tồn ban đầu của SKU '+skuRaw+' phải là số nguyên dương.'};
+  }
+  let unitCost = null;
+  if (raw.unitCost !== '' && raw.unitCost !== null && raw.unitCost !== undefined) {
+    const cost = Number(raw.unitCost);
+    if (!Number.isSafeInteger(cost) || cost < 0 || cost > 100000000) {
+      return {...resolved,qty,status:'invalid_cost',message:'Đơn giá vốn của SKU '+skuRaw+' không hợp lệ.'};
+    }
+    unitCost = cost;
+  }
+  seenSkus.add(skuRaw);
+  return {...resolved,qty,unitCost,status:'valid',message:''};
+}
+function buildOpeningBalanceRows(directory,existingSkus,rawLines) {
+  const seen = new Set();
+  return rawLines.map((raw,index) => classifyOpeningBalanceRow(directory,existingSkus,seen,raw,raw.line ?? index+1));
+}
+function openingImportSummary(rows) {
+  const summary = {total:rows.length,valid:0,needsFix:0,unknownSku:0,duplicateSku:0,invalidQty:0};
+  for (const row of rows) {
+    if (row.status === 'valid') { summary.valid++; continue; }
+    summary.needsFix++;
+    if (row.status === 'unknown_sku') summary.unknownSku++;
+    else if (row.status === 'duplicate_sku' || row.status === 'already_exists') summary.duplicateSku++;
+    else summary.invalidQty++;
+  }
+  return summary;
+}
+async function openingBalanceStatements(db,account,directory,warehouse,asOfDate,rows,source,importId,demoBatch) {
+  const statements = [];
+  for (const row of rows) {
+    const id = crypto.randomUUID();
+    statements.push(ensureLegacyProduct(db,row.sku,directory.productMap.get(row.sku)));
+    statements.push(db.prepare(`INSERT INTO opening_balances(id,warehouse,sku,qty,unit_cost,as_of_date,source,entered_by,entered_at,note,import_id,demo_batch)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(id,warehouse,row.sku,row.qty,row.unitCost,asOfDate,source,account.username,nowIso(),row.note,importId,demoBatch));
+    pushStockMovement(db,statements,{warehouse,sku:row.sku,direction:'in',qty:row.qty,
+      reason:'opening_balance',refTable:'opening_balances',refCode:id,actor:account.username,demoBatch});
+  }
+  return statements;
+}
 async function saveOpeningBalance(db,account,directory,data) {
   requireRole(account,'warehouse');
   if (!allowedWarehouse(data.warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
@@ -1209,27 +1277,128 @@ async function saveOpeningBalance(db,account,directory,data) {
   if (!Array.isArray(data.lines) || data.lines.length < 1 || data.lines.length > 200) throw new HttpError(422,'Cần ít nhất một dòng tồn đầu kỳ.');
   const existing = await dbRows(db,'SELECT sku FROM opening_balances WHERE warehouse=?',data.warehouse);
   const existingSkus = new Set(existing.map(row => row.sku));
-  const used = new Set();
-  const lines = data.lines.map(line => {
-    const sku = asCode(line.sku);
-    if (!directory.productMap.get(sku)) throw new HttpError(422,'SKU ' + sku + ' không tồn tại trong danh mục sản phẩm.');
-    if (used.has(sku)) throw new HttpError(422,'SKU ' + sku + ' bị trùng trong lần nhập này.');
-    if (existingSkus.has(sku)) throw new HttpError(422,'SKU ' + sku + ' đã có tồn đầu kỳ. Hãy dùng Kiểm kê để điều chỉnh.');
-    used.add(sku);
-    const qty = asInteger(line.qty,1,10000000);
-    const unitCost = line.unitCost === null || line.unitCost === undefined || line.unitCost === '' ? null : asInteger(line.unitCost,0,100000000);
-    return {sku,qty,unitCost};
+  const rows = buildOpeningBalanceRows(directory,existingSkus,data.lines);
+  const firstError = rows.find(row => row.status !== 'valid');
+  if (firstError) throw new HttpError(422,firstError.message);
+  const statements = await openingBalanceStatements(db,account,directory,data.warehouse,data.asOfDate,rows,'manual',null,null);
+  statements.push(auditRow(db,account.username,'Nhập tồn đầu kỳ',data.warehouse,rows.length+' SKU'));
+  await db.batch(statements);
+}
+
+const openingImportRequired = ['sku','soluongtonbandau'];
+const openingImportAliases = new Map([
+  ['masanpham','sku'],['masku','sku'],['soluong','soluongtonbandau'],['soluongton','soluongtonbandau'],['soluongtonkho','soluongtonbandau']
+]);
+function parseOpeningBalanceCsv(csv) {
+  const [header, ...records] = parseCsv(csv);
+  const columns = header.cells.map(label => {
+    const normalized = label.toLowerCase().replace(/[^a-z0-9]/g,'');
+    return openingImportAliases.get(normalized) ?? normalized;
   });
-  const statements = [];
-  for (const line of lines) {
-    const id = crypto.randomUUID();
-    statements.push(ensureLegacyProduct(db,line.sku,directory.productMap.get(line.sku)));
-    statements.push(db.prepare('INSERT INTO opening_balances(id,warehouse,sku,qty,unit_cost,as_of_date,source,entered_by,entered_at) VALUES (?,?,?,?,?,?,?,?,?)')
-      .bind(id,data.warehouse,line.sku,line.qty,line.unitCost,data.asOfDate,'amis_misa',account.username,nowIso()));
-    pushStockMovement(db,statements,{warehouse:data.warehouse,sku:line.sku,direction:'in',qty:line.qty,
-      reason:'opening_balance',refTable:'opening_balances',refCode:id,actor:account.username});
+  const missing = openingImportRequired.filter(key => !columns.includes(key));
+  if (missing.length) throw new HttpError(422,'Tệp thiếu cột bắt buộc: '+missing.join(', ')+'.');
+  const colIndex = key => columns.indexOf(key);
+  const skuIndex = colIndex('sku');
+  const qtyIndex = colIndex('soluongtonbandau');
+  const nameIndex = colIndex('tensanpham');
+  const unitIndex = colIndex('donvitinh');
+  const costIndex = colIndex('dongiavon');
+  const noteIndex = colIndex('ghichu');
+  if (records.length > 500) throw new HttpError(422,'Mỗi lần import tồn đầu kỳ tối đa 500 dòng.');
+  return records.map(record => ({
+    line:record.line, sku:record.cells[skuIndex] ?? '',
+    name:nameIndex>=0 ? record.cells[nameIndex] ?? '' : '', unit:unitIndex>=0 ? record.cells[unitIndex] ?? '' : '',
+    qty:record.cells[qtyIndex] ?? '', unitCost:costIndex>=0 ? record.cells[costIndex] ?? '' : '',
+    note:noteIndex>=0 ? record.cells[noteIndex] ?? '' : ''
+  }));
+}
+async function previewOpeningBalanceImport(db,account,directory,warehouse,asOfDate,csv) {
+  requireRole(account,'warehouse');
+  if (!allowedWarehouse(warehouse)) throw new HttpError(422,'Kho không hợp lệ.');
+  if (!validDate(asOfDate)) throw new HttpError(422,'Ngày chốt tồn kho ban đầu không hợp lệ.');
+  const rawLines = parseOpeningBalanceCsv(csv);
+  const existing = await dbRows(db,'SELECT sku FROM opening_balances WHERE warehouse=?',warehouse);
+  const existingSkus = new Set(existing.map(row => row.sku));
+  const rows = buildOpeningBalanceRows(directory,existingSkus,rawLines);
+  return {...openingImportSummary(rows),rows};
+}
+async function commitOpeningBalanceImport(db,account,directory,warehouse,asOfDate,filename,csv) {
+  const preview = await previewOpeningBalanceImport(db,account,directory,warehouse,asOfDate,csv);
+  if (preview.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',
+    preview.rows.filter(row => row.status !== 'valid').slice(0,15).map(row => row.message));
+  const importId = crypto.randomUUID();
+  const statements = [db.prepare(`INSERT INTO warehouse_imports(id,warehouse,as_of_date,filename,operator,created_at,total_rows,valid_rows,note)
+    VALUES (?,?,?,?,?,?,?,?,?)`).bind(importId,warehouse,asOfDate,filename,account.username,nowIso(),preview.total,preview.valid,'')];
+  statements.push(...await openingBalanceStatements(db,account,directory,warehouse,asOfDate,preview.rows,'excel_import',importId,null));
+  statements.push(auditRow(db,account.username,'Nhập tồn đầu kỳ từ Excel',warehouse,preview.valid+'/'+preview.total+' dòng, tệp '+filename));
+  await db.batch(statements);
+  return {...preview,importId};
+}
+
+async function generateWarehouseDemo(db,account,directory,data) {
+  requireRole(account,'warehouse');
+  const activeBatch = await db.prepare('SELECT id FROM warehouse_demo_batches ORDER BY created_at DESC LIMIT 1').first();
+  if (activeBatch) throw new HttpError(422,'Đã có dữ liệu demo kho. Hãy xóa dữ liệu demo hiện tại trước khi tạo mới.');
+  const products = [...directory.productMap.values()].filter(product => product.enabled && product.groupEnabled);
+  if (products.length < 4) throw new HttpError(422,'Danh mục sản phẩm chưa có đủ SKU đang hoạt động để tạo dữ liệu demo.');
+  const batchId = crypto.randomUUID();
+  const asOfDate = validDate(data?.asOfDate) ? data.asOfDate : nowIso().slice(0,10);
+  await db.prepare('INSERT INTO warehouse_demo_batches(id,created_by,created_at,note) VALUES (?,?,?,?)')
+    .bind(batchId,account.username,nowIso(),asText(data?.note ?? '',250)).run();
+  const supplierCode = 'NCC-DEMO-' + batchId.slice(0,8).toUpperCase();
+  await updateSupplier(db,account,{code:supplierCode,name:'(Demo) Nhà cung cấp mô phỏng',contact:'',phone:'',email:'',address:'',
+    enabled:true,create:true,demoBatch:batchId});
+  const picks = products.slice(0,Math.min(10,products.length));
+  for (let index = 0; index < picks.length; index++) {
+    const product = picks[index];
+    const warehouse = warehouseList[index % warehouseList.length].code;
+    const receiptQty = 40 + (index % 5) * 10;
+    const receiptCode = await updateGoodsReceipt(db,account,directory,{create:true,warehouse,supplier:supplierCode,receivedDate:asOfDate,
+      note:'(Demo) Phiếu nhập mô phỏng',lines:[{sku:product.code,qtyExpected:receiptQty,unitCost:10000+index*1000}],demoBatch:batchId});
+    const receiptRow = await lookupReceipt(db,receiptCode);
+    await confirmGoodsReceipt(db,account,directory,{code:receiptCode,revision:receiptRow.revision,lines:[{sku:product.code,qty:receiptQty}]});
+    if (index % 4 !== 3) {
+      const issueQty = Math.max(1,Math.floor(receiptQty * (index % 3 === 0 ? 0.9 : 0.3)));
+      const issueCode = await updateGoodsIssue(db,account,directory,{create:true,warehouse,issuedDate:asOfDate,
+        note:'(Demo) Phiếu xuất mô phỏng',lines:[{sku:product.code,qty:issueQty}],demoBatch:batchId});
+      const issueRow = await lookupIssue(db,issueCode);
+      await confirmGoodsIssue(db,account,directory,{code:issueCode,revision:issueRow.revision});
+    }
+    if (index % 3 === 0) {
+      await saveMinLevel(db,account,directory,{warehouse,sku:product.code,minQty:Math.floor(receiptQty*0.5),staleDays:30,demoBatch:batchId});
+    }
   }
-  statements.push(auditRow(db,account.username,'Nhập tồn đầu kỳ',data.warehouse,lines.length+' SKU'));
+  await db.batch([auditRow(db,account.username,'Tạo dữ liệu demo kho',batchId,picks.length+' SKU')]);
+  return batchId;
+}
+
+async function clearWarehouseDemo(db,account,data) {
+  requireRole(account,'warehouse');
+  const batch = data?.batchId ? await db.prepare('SELECT id FROM warehouse_demo_batches WHERE id=?').bind(data.batchId).first()
+    : await db.prepare('SELECT id FROM warehouse_demo_batches ORDER BY created_at DESC LIMIT 1').first();
+  if (!batch) throw new HttpError(404,'Không có dữ liệu demo để xóa.');
+  const batchId = batch.id;
+  const affected = await dbRows(db,'SELECT DISTINCT warehouse,sku FROM stock_movements WHERE demo_batch=?',batchId);
+  const statements = [
+    db.prepare('DELETE FROM goods_receipt_lines WHERE receipt_code IN (SELECT code FROM goods_receipts WHERE demo_batch=?)').bind(batchId),
+    db.prepare('DELETE FROM goods_issue_lines WHERE issue_code IN (SELECT code FROM goods_issues WHERE demo_batch=?)').bind(batchId),
+    db.prepare('DELETE FROM stocktaking_lines WHERE stocktaking_code IN (SELECT code FROM stocktakings WHERE demo_batch=?)').bind(batchId),
+    db.prepare('DELETE FROM goods_receipts WHERE demo_batch=?').bind(batchId),
+    db.prepare('DELETE FROM goods_issues WHERE demo_batch=?').bind(batchId),
+    db.prepare('DELETE FROM stocktakings WHERE demo_batch=?').bind(batchId),
+    db.prepare('DELETE FROM opening_balances WHERE demo_batch=?').bind(batchId),
+    db.prepare('DELETE FROM stock_min_levels WHERE demo_batch=?').bind(batchId),
+    db.prepare('DELETE FROM stock_movements WHERE demo_batch=?').bind(batchId),
+    db.prepare('DELETE FROM suppliers WHERE demo_batch=?').bind(batchId)
+  ];
+  for (const row of affected) {
+    const remaining = await db.prepare(`SELECT COALESCE(SUM(CASE WHEN direction='in' THEN qty ELSE -qty END),0) AS qty
+      FROM stock_movements WHERE warehouse=? AND sku=? AND demo_batch IS NULL`).bind(row.warehouse,row.sku).first();
+    statements.push(db.prepare('UPDATE inventory_balance SET qty=?,updated_at=? WHERE warehouse=? AND sku=?')
+      .bind(Math.max(0,remaining.qty),nowIso(),row.warehouse,row.sku));
+  }
+  statements.push(db.prepare('DELETE FROM warehouse_demo_batches WHERE id=?').bind(batchId));
+  statements.push(auditRow(db,account.username,'Xóa dữ liệu demo kho',batchId,''));
   await db.batch(statements);
 }
 
