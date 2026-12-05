@@ -253,17 +253,31 @@ assert.equal(whReceiptAfter.confirmed_by,'kho');
 assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,20);
 await post('warehouse/receipts/confirm',{code:whReceipt.code,revision:whReceiptAfter.revision},422);
 
-await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Vượt đơn.',lines:[{sku:'QA-SKU',qty:11}]},422);
-await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',issuedDate:'2026-12-01',note:'Xuất không đơn, vượt khả dụng.',lines:[{sku:'QA-SKU',qty:15}]},422);
+await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',picker:'lan',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'NV xuất kho không hợp lệ.',lines:[{sku:'QA-SKU',qty:1}]},422);
+kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Không chọn NV xuất kho, mặc định người lập.',lines:[{sku:'QA-SKU',qty:1}]});
+let whIssueDefaultPicker=kho.goodsIssues.find(item=>item.note==='Không chọn NV xuất kho, mặc định người lập.');
+assert.equal(whIssueDefaultPicker.picker,'kho');
+kho=await post('warehouse/issues/cancel',{code:whIssueDefaultPicker.code,revision:whIssueDefaultPicker.revision});
+await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',picker:'kho',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Vượt đơn.',lines:[{sku:'QA-SKU',qty:11}]},422);
+await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',picker:'kho',issuedDate:'2026-12-01',note:'Xuất không đơn, vượt khả dụng.',lines:[{sku:'QA-SKU',qty:15}]},422);
 
-kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Xuất đợt 1.',lines:[{sku:'QA-SKU',qty:4}]});
+kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',picker:'kho',orderCode:whOrderCode,issuedDate:'2026-12-01',note:'Xuất đợt 1.',lines:[{sku:'QA-SKU',qty:4}]});
 let whIssue1=kho.goodsIssues.find(item=>item.note==='Xuất đợt 1.');
 assert.equal(whIssue1.status,'draft');
+assert.equal(whIssue1.pick_status,'pending');
+assert.equal(whIssue1.picker,'kho');
 assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,20);
+
+await post('warehouse/issues/confirm',{code:whIssue1.code,revision:whIssue1.revision},422);
+kho=await post('warehouse/issues/start-picking',{code:whIssue1.code,revision:whIssue1.revision});
+whIssue1=kho.goodsIssues.find(item=>item.code===whIssue1.code);
+assert.equal(whIssue1.pick_status,'picking');
+await post('warehouse/issues/start-picking',{code:whIssue1.code,revision:whIssue1.revision},422);
 
 kho=await post('warehouse/issues/confirm',{code:whIssue1.code,revision:whIssue1.revision});
 let whIssue1After=kho.goodsIssues.find(item=>item.code===whIssue1.code);
 assert.equal(whIssue1After.status,'confirmed');
+assert.equal(whIssue1After.pick_status,'issued');
 assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,16);
 let whOrderAfterIssue1=await env.DB.prepare('SELECT status,revision FROM orders WHERE code=?').bind(whOrderCode).first();
 assert.equal(whOrderAfterIssue1.status,'partially_delivered');
@@ -272,8 +286,10 @@ await role('manager');
 await post('sales-orders/status',{code:whOrderCode,revision:whOrderAfterIssue1.revision,status:'completed'},422);
 await role('kho');
 
-kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',orderCode:whOrderCode,issuedDate:'2026-12-02',note:'Xuất đợt 2.',lines:[{sku:'QA-SKU',qty:6}]});
+kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',picker:'kho',orderCode:whOrderCode,issuedDate:'2026-12-02',note:'Xuất đợt 2.',lines:[{sku:'QA-SKU',qty:6}]});
 let whIssue2=kho.goodsIssues.find(item=>item.note==='Xuất đợt 2.');
+kho=await post('warehouse/issues/start-picking',{code:whIssue2.code,revision:whIssue2.revision});
+whIssue2=kho.goodsIssues.find(item=>item.code===whIssue2.code);
 kho=await post('warehouse/issues/confirm',{code:whIssue2.code,revision:whIssue2.revision});
 let whIssue2After=kho.goodsIssues.find(item=>item.code===whIssue2.code);
 assert.equal((await env.DB.prepare('SELECT qty FROM inventory_balance WHERE warehouse=? AND sku=?').bind('WH-MN','QA-SKU').first()).qty,10);
@@ -289,7 +305,7 @@ let whOrderAfterReversal=await env.DB.prepare('SELECT status,revision FROM order
 assert.equal(whOrderAfterReversal.status,'partially_delivered');
 await post('warehouse/issues/cancel',{code:whIssue2.code,revision:whIssue2Reversed.revision,reason:'Thử đảo lần 2.'},422);
 
-kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',issuedDate:'2026-12-02',note:'Phiếu xuất sẽ hủy.',lines:[{sku:'QA-SKU',qty:2}]});
+kho=await post('warehouse/issues/save',{create:true,warehouse:'WH-MN',picker:'kho',issuedDate:'2026-12-02',note:'Phiếu xuất sẽ hủy.',lines:[{sku:'QA-SKU',qty:2}]});
 let whDraftIssue=kho.goodsIssues.find(item=>item.note==='Phiếu xuất sẽ hủy.');
 kho=await post('warehouse/issues/cancel',{code:whDraftIssue.code,revision:whDraftIssue.revision});
 let whDraftIssueAfter=kho.goodsIssues.find(item=>item.code===whDraftIssue.code);

@@ -411,7 +411,7 @@ td .row-actions { flex-wrap: nowrap; }
 }
 .line-row .btn { margin-bottom: 1px; }
 .receipt-line { grid-template-columns: minmax(135px,2fr) minmax(70px,.8fr) minmax(110px,1fr) auto; }
-.issue-line { grid-template-columns: minmax(135px,2fr) minmax(70px,.8fr) auto; }
+.issue-line { grid-template-columns: minmax(135px,2fr) minmax(70px,.8fr) minmax(110px,1.2fr) auto; }
 .stocktaking-line { grid-template-columns: minmax(135px,2fr) minmax(90px,.9fr) minmax(140px,1.4fr) auto; }
 .opening-line { grid-template-columns: minmax(135px,2fr) minmax(90px,.9fr) minmax(110px,1fr) auto; }
 .bar-list { display: grid; gap: 9px; padding: 4px 14px 14px; }
@@ -420,6 +420,8 @@ td .row-actions { flex-wrap: nowrap; }
 .bar-track { height: 10px; border-radius: 6px; background: var(--field); overflow: hidden; }
 .bar-fill { height: 100%; border-radius: 6px; background: var(--brand); }
 .bar-value { text-align: right; font-weight: 650; }
+.bar-list-wide .bar-row { grid-template-columns: var(--label-col,90px) minmax(0,1fr) max-content; column-gap: 14px; }
+.bar-list-wide .bar-value { padding-left: 2px; }
 .quote-footer { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; color: var(--muted); font-size: .86rem; }
 .quote-footer strong, .quote-total strong { color: var(--brand-strong); }
 .quote-total { text-align: right; padding: 10px 4px; }
@@ -525,12 +527,30 @@ td .row-actions { flex-wrap: nowrap; }
 @media (max-width: 645px) {
   .page-productAnalytics .kpi-amount { font-size: 1.5rem; }
 }
+.page-warehouseDashboard .kpi-amount { font-size: clamp(1.05rem, 1.5vw, 1.5rem); overflow: hidden; text-overflow: ellipsis; }
 
 /* Dashboard 04 - Phân tích khách hàng: giữ font Segoe UI riêng cho trang này. */
 .page-customerAnalytics { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
 .dialog-subsection { margin: 14px 0; }
 .dialog-subsection h3 { font-size: .88rem; font-weight: 750; color: var(--ink); margin-bottom: 7px; }
 .dialog-subsection .empty { min-height: auto; padding: 10px; justify-content: flex-start; }
+
+/* Phiếu xuất kho: thanh tiến trình lấy hàng, ô nhập nhanh mã SKU/mã vạch */
+.pick-stepper { display: flex; align-items: center; margin-bottom: 14px; }
+.pick-step { display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 92px; text-align: center; }
+.pick-dot {
+  display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%;
+  font-size: .78rem; font-weight: 750; border: 2px solid var(--line); color: var(--muted); background: #fff;
+}
+.pick-dot .icon { width: 14px; height: 14px; }
+.pick-step.done .pick-dot { background: var(--brand); border-color: var(--brand); color: #fff; }
+.pick-step.current .pick-dot { border-color: var(--brand); color: var(--brand-strong); }
+.pick-step.done .pick-label, .pick-step.current .pick-label { color: var(--brand-strong); font-weight: 700; }
+.pick-label { font-size: .76rem; color: var(--muted); }
+.pick-connector { flex: 1; height: 2px; background: var(--line); margin: 0 4px 18px; min-width: 24px; }
+.pick-connector.done { background: var(--brand); }
+.issue-quick-add { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 10px 0; }
+.issue-quick-add .form-field { flex: 1; min-width: 200px; }
 
 /* Dashboard 05 - Phân khúc khách hàng RFM: giữ font Segoe UI riêng cho trang này. */
 .page-rfm { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }

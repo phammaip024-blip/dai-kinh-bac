@@ -526,7 +526,7 @@ async function api(request, db, url, visitor) {
     '/api/payments/save','/api/account/save','/api/rfm/run','/api/rfm/config',
     '/api/orders/delivery','/api/orders/revenue','/api/product-lines/save',
     '/api/suppliers/save','/api/warehouses/save','/api/warehouse/receipts/save','/api/warehouse/receipts/confirm','/api/warehouse/receipts/cancel',
-    '/api/warehouse/issues/save','/api/warehouse/issues/confirm','/api/warehouse/issues/cancel',
+    '/api/warehouse/issues/save','/api/warehouse/issues/confirm','/api/warehouse/issues/cancel','/api/warehouse/issues/start-picking',
     '/api/warehouse/stocktakings/save','/api/warehouse/stocktakings/confirm','/api/warehouse/stocktakings/cancel',
     '/api/warehouse/min-levels/save','/api/warehouse/opening-balance/save',
     '/api/warehouse/demo/generate','/api/warehouse/demo/clear'
@@ -561,6 +561,7 @@ async function api(request, db, url, visitor) {
       if (route==='/api/warehouse/issues/save') await updateGoodsIssue(db,account,directory,data);
       if (route==='/api/warehouse/issues/confirm') await confirmGoodsIssue(db,account,directory,data);
       if (route==='/api/warehouse/issues/cancel') await cancelGoodsIssue(db,account,data);
+      if (route==='/api/warehouse/issues/start-picking') await startPicking(db,account,data);
       if (route==='/api/warehouse/stocktakings/save') await updateStocktaking(db,account,directory,data);
       if (route==='/api/warehouse/stocktakings/confirm') await confirmStocktaking(db,account,directory,data);
       if (route==='/api/warehouse/stocktakings/cancel') await cancelStocktaking(db,account,data);

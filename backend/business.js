@@ -245,12 +245,13 @@ async function readBusinessWorkspace(db,account) {
     dbRows(db,'SELECT * FROM customer_requests ORDER BY received_date DESC,code DESC')) : [];
   const periods = profile.canAnalyze ? await dbRows(db,'SELECT id,start_date,end_date,as_of,branch,product,created FROM rfm_runs ORDER BY created DESC,id DESC LIMIT 30') : [];
   const ownerNames = Object.fromEntries([...users.values()].filter(user => user.role === 'sales').map(user => [user.username,user.name]));
+  const warehouseNames = Object.fromEntries([...users.values()].filter(user => user.role === 'warehouse').map(user => [user.username,user.name]));
   return {
     profile, passwordRequest:requestsByUser.get(account.username) ?? null,
     rows, customers:allowedCustomers, products:[...productMap.values()], groups:[...groupMap.values()],
     productLines:[...productLineMap.values()].map(line => ({...line, groupName:groupMap.get(line.group_code)?.name ?? 'Khác'})),
     categories:[...groupMap.values()].map(group => group.name), branches:branches.filter(branch => account.role !== 'sales' || allowedBranches.has(branch.code)),
-    sectors, ownerNames, date:rows.reduce((last,row) => row.date > last ? row.date : last,snapshotDate),
+    sectors, ownerNames, warehouseNames, date:rows.reduce((last,row) => row.date > last ? row.date : last,snapshotDate),
     batches:profile.canImport || account.role === 'admin'
       ? await (account.role === 'sales' ?
         dbRows(db,'SELECT filename,created_at AS date,lines,orders,operator FROM batches WHERE operator=? ORDER BY created_at DESC LIMIT 40',account.username) :
@@ -274,6 +275,7 @@ async function readBusinessWorkspace(db,account) {
       username,name,role,enabled,import_allowed,analyze_allowed,passwordSet:!!password_hash,passwordRequest:requestsByUser.get(username) ?? null
     })) : [],
     salespeople:account.role === 'manager' ? [...users.values()].filter(user => user.role === 'sales' && user.enabled).map(({username,name}) => ({username,name})) : [],
+    warehouseStaff:profile.canWarehouseOps ? [...users.values()].filter(user => user.role === 'warehouse' && user.enabled).map(({username,name}) => ({username,name})) : [],
     audit:account.role === 'admin' ? await dbRows(db,'SELECT at,actor,action,target,note FROM dkb_audit ORDER BY at DESC,id DESC LIMIT 80') : [],
     prices:profile.canProducts ? await dbRows(db,'SELECT * FROM price_changes ORDER BY at DESC LIMIT 150') : [],
     periods, config
@@ -1023,29 +1025,32 @@ async function updateGoodsIssue(db,account,directory,data) {
     permittedCustomer(account,directory.customerMap,order.customer);
   }
   if (!validDate(data.issuedDate)) throw new HttpError(422,'Ngày xuất không hợp lệ.');
+  const picker = asText(data.picker,32).toLowerCase() || account.username;
+  const pickerAccount = await db.prepare("SELECT username FROM dkb_accounts WHERE username=? AND role='warehouse' AND enabled=1").bind(picker).first();
+  if (!pickerAccount) throw new HttpError(422,'Cần chọn nhân viên xuất kho hợp lệ đang hoạt động.');
   if (!Array.isArray(data.lines) || data.lines.length < 1 || data.lines.length > 40) throw new HttpError(422,'Phiếu xuất cần ít nhất một dòng sản phẩm.');
   const used = new Set();
   const rawLines = data.lines.map(line => {
     const sku = asCode(line.sku);
     if (!directory.productMap.get(sku) || used.has(sku)) throw new HttpError(422,'Sản phẩm trong phiếu xuất cần tồn tại và không trùng dòng.');
     used.add(sku);
-    return {sku,qty:asInteger(line.qty,1,100000)};
+    return {sku,qty:asInteger(line.qty,1,100000),note:asText(line.note,200)};
   });
   await validateIssueLines(db,directory,data.warehouse,orderCode,rawLines);
   const note = asText(data.note,500);
   const revision = crypto.randomUUID();
   const statements = [];
   if (!current) {
-    statements.push(db.prepare('INSERT INTO goods_issues(code,warehouse,order_code,issued_date,creator,status,note,revision,demo_batch) VALUES (?,?,?,?,?,?,?,?,?)')
-      .bind(code,data.warehouse,orderCode,data.issuedDate,account.username,'draft',note,revision,typeof data.demoBatch === 'string' ? data.demoBatch : null));
+    statements.push(db.prepare('INSERT INTO goods_issues(code,warehouse,order_code,issued_date,creator,status,picker,note,revision,demo_batch) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(code,data.warehouse,orderCode,data.issuedDate,account.username,'draft',pickerAccount.username,note,revision,typeof data.demoBatch === 'string' ? data.demoBatch : null));
   } else {
-    statements.push(db.prepare(`UPDATE goods_issues SET warehouse=?,order_code=?,issued_date=?,note=?,revision=?
-      WHERE code=? AND revision=? AND status='draft'`).bind(data.warehouse,orderCode,data.issuedDate,note,revision,code,current.revision));
+    statements.push(db.prepare(`UPDATE goods_issues SET warehouse=?,order_code=?,issued_date=?,picker=?,note=?,revision=?
+      WHERE code=? AND revision=? AND status='draft'`).bind(data.warehouse,orderCode,data.issuedDate,pickerAccount.username,note,revision,code,current.revision));
     statements.push(db.prepare('DELETE FROM goods_issue_lines WHERE issue_code=?').bind(code));
   }
   rawLines.forEach((line,index) => {
     statements.push(ensureLegacyProduct(db,line.sku,directory.productMap.get(line.sku)));
-    statements.push(db.prepare('INSERT INTO goods_issue_lines(issue_code,line_code,sku,qty) VALUES (?,?,?,?)').bind(code,'L'+(index+1),line.sku,line.qty));
+    statements.push(db.prepare('INSERT INTO goods_issue_lines(issue_code,line_code,sku,qty,note) VALUES (?,?,?,?,?)').bind(code,'L'+(index+1),line.sku,line.qty,line.note));
   });
   statements.push(auditRow(db,account.username,current ? 'Cập nhật phiếu xuất' : 'Lập phiếu xuất',code));
   const results = await db.batch(statements);
@@ -1059,11 +1064,12 @@ async function confirmGoodsIssue(db,account,directory,data) {
   const current = await lookupIssue(db,code);
   if (!current) throw new HttpError(404,'Không tìm thấy phiếu xuất.');
   if (current.status !== 'draft') throw new HttpError(422,'Phiếu xuất đã được xác nhận hoặc đã hủy.');
+  if (current.pick_status !== 'picking') throw new HttpError(422,'Phiếu cần ở trạng thái Đang lấy hàng trước khi xác nhận xuất kho.');
   verifiedRevision(current,data);
   await validateIssueLines(db,directory,current.warehouse,current.order_code,current.lines.map(line => ({sku:line.sku,qty:line.qty})));
   const revision = crypto.randomUUID();
   const [lockResult] = await db.batch([db.prepare(
-    "UPDATE goods_issues SET status='confirmed',confirmed_by=?,confirmed_at=?,revision=? WHERE code=? AND revision=? AND status='draft'"
+    "UPDATE goods_issues SET status='confirmed',pick_status='issued',confirmed_by=?,confirmed_at=?,revision=? WHERE code=? AND revision=? AND status='draft' AND pick_status='picking'"
   ).bind(account.username,nowIso(),revision,code,current.revision)]);
   if (!revisionChanges(lockResult)) throw new HttpError(409,'Phiếu xuất đã được xác nhận hoặc đã thay đổi. Hãy tải lại dữ liệu.');
   const statements = [];
@@ -1077,10 +1083,28 @@ async function confirmGoodsIssue(db,account,directory,data) {
   try {
     await db.batch(statements);
   } catch (error) {
-    await db.batch([db.prepare("UPDATE goods_issues SET status='draft',confirmed_by=NULL,confirmed_at=NULL,revision=? WHERE code=? AND revision=?")
+    await db.batch([db.prepare("UPDATE goods_issues SET status='draft',pick_status='picking',confirmed_by=NULL,confirmed_at=NULL,revision=? WHERE code=? AND revision=?")
       .bind(crypto.randomUUID(),code,revision)]);
     throw error;
   }
+  return code;
+}
+
+async function startPicking(db,account,data) {
+  requireRole(account,'warehouse');
+  const code = asCode(data.code);
+  const current = await lookupIssue(db,code);
+  if (!current) throw new HttpError(404,'Không tìm thấy phiếu xuất.');
+  if (current.status !== 'draft' || current.pick_status !== 'pending') {
+    throw new HttpError(422,'Phiếu cần ở trạng thái Chờ lấy hàng để bắt đầu lấy hàng.');
+  }
+  verifiedRevision(current,data);
+  const revision = crypto.randomUUID();
+  const result = await db.prepare(
+    "UPDATE goods_issues SET pick_status='picking',revision=? WHERE code=? AND revision=? AND status='draft' AND pick_status='pending'"
+  ).bind(revision,code,current.revision).run();
+  if (!revisionChanges(result)) throw new HttpError(409,'Phiếu xuất đã thay đổi. Hãy tải lại dữ liệu.');
+  await db.batch([auditRow(db,account.username,'Bắt đầu lấy hàng',code)]);
   return code;
 }
 
@@ -1706,7 +1730,9 @@ async function commitIssueImport(db,account,directory,filename,headerCsv,detailC
       });
       if (row.confirmed) {
         const saved = await lookupIssue(db,row.code);
-        await confirmGoodsIssue(db,account,directory,{code:row.code,revision:saved.revision});
+        await startPicking(db,account,{code:row.code,revision:saved.revision});
+        const picking = await lookupIssue(db,row.code);
+        await confirmGoodsIssue(db,account,directory,{code:row.code,revision:picking.revision});
       }
     } catch (error) {
       if (error instanceof HttpError) throw new HttpError(error.status,'Phiếu '+row.code+': '+error.message,error.details);
@@ -1808,10 +1834,12 @@ async function generateWarehouseDemo(db,account,directory,data) {
     await confirmGoodsReceipt(db,account,directory,{code:receiptCode,revision:receiptRow.revision,lines:[{sku:product.code,qty:receiptQty}]});
     if (index % 4 !== 3) {
       const issueQty = Math.max(1,Math.floor(receiptQty * (index % 3 === 0 ? 0.9 : 0.3)));
-      const issueCode = await updateGoodsIssue(db,account,directory,{create:true,warehouse,issuedDate:asOfDate,
+      const issueCode = await updateGoodsIssue(db,account,directory,{create:true,warehouse,issuedDate:asOfDate,picker:account.username,
         note:'(Demo) Phiếu xuất mô phỏng',lines:[{sku:product.code,qty:issueQty}],demoBatch:batchId});
       const issueRow = await lookupIssue(db,issueCode);
-      await confirmGoodsIssue(db,account,directory,{code:issueCode,revision:issueRow.revision});
+      await startPicking(db,account,{code:issueCode,revision:issueRow.revision});
+      const issuePicking = await lookupIssue(db,issueCode);
+      await confirmGoodsIssue(db,account,directory,{code:issueCode,revision:issuePicking.revision});
     }
     if (index % 3 === 0) {
       await saveMinLevel(db,account,directory,{warehouse,sku:product.code,minQty:Math.floor(receiptQty*0.5),staleDays:30,demoBatch:batchId});

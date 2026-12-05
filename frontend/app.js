@@ -430,7 +430,7 @@ function donutChart(rows, options = {}) {
     mode = 'revenue', groupBy = row => state.products.get(row.sku)?.category ?? 'Khác',
     title = 'Cơ cấu doanh số', caption = 'Theo nhóm sản phẩm', emptyMessage = 'Chưa có doanh số trong kỳ.',
     centerLabel = 'Doanh số', filterKey = 'product', colorBy, legendLabel = 'Lọc theo nhóm sản phẩm', labelFor = name => name,
-    clickAction, isActive
+    clickAction, isActive, valueFor, unitWord: unitWordOverride, palette: colors = palette
   } = options;
   const sum = new Map();
   if (mode === 'orders' || mode === 'customers') {
@@ -446,6 +446,11 @@ function donutChart(rows, options = {}) {
       const key = groupBy(row);
       sum.set(key, (sum.get(key) ?? 0) + 1);
     }
+  } else if (mode === 'sum') {
+    for (const row of rows) {
+      const key = groupBy(row);
+      sum.set(key, (sum.get(key) ?? 0) + valueFor(row));
+    }
   } else {
     for (const row of rows) {
       const key = groupBy(row);
@@ -454,13 +459,13 @@ function donutChart(rows, options = {}) {
   }
   const list = [...sum].filter(([,n]) => n > 0).sort((a,b) => b[1] - a[1]);
   const total = list.reduce((acc, [,n]) => acc + n, 0);
-  const unitWord = mode === 'orders' ? 'đơn' : mode === 'items' ? 'khách' : 'khách';
+  const unitWord = unitWordOverride ?? (mode === 'orders' ? 'đơn' : mode === 'items' ? 'khách' : mode === 'sum' ? '' : 'khách');
   const formatCompact = mode === 'revenue' ? compactMoney : n => [nf.format(n), unitWord];
-  const formatFull = mode === 'revenue' ? showMoney : n => nf.format(n) + ' ' + unitWord;
+  const formatFull = mode === 'revenue' ? showMoney : n => (nf.format(n) + ' ' + unitWord).trim();
   const [n, unit] = formatCompact(total);
   const circumference = 2 * Math.PI * 46;
   let offset = 0;
-  const colorFor = (name, index) => colorBy ? colorBy(name) : palette[index % palette.length];
+  const colorFor = (name, index) => colorBy ? colorBy(name) : colors[index % colors.length];
   const arcs = list.map(([name, value], index) => {
     const len = circumference * value / total;
     const length = list.length === 1 ? len : Math.max(0, len - 2.3);
@@ -473,14 +478,16 @@ function donutChart(rows, options = {}) {
     ? `data-business="${html(clickAction)}" data-key="${html(name)}" aria-pressed="${isActive ? isActive(name) : false}"`
     : filterKey === 'segment'
     ? `data-segment="${html(name)}" aria-pressed="${state.segment === name}"`
+    : filterKey === 'none'
+    ? 'aria-pressed="false"'
     : `data-category="${html(name)}" data-filter-key="${filterKey}" aria-pressed="${state.filters[filterKey] === activeValue(name)}"`;
   return `<section class="panel"><div class="panel-head"><div><h2>${html(title)}</h2><p>${html(caption)}</p></div></div>
     <div class="donut-zone"><div class="donut">
       <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="46" fill="none" stroke="var(--line)" stroke-width="15"/>${arcs}</svg>
-      <div class="donut-center"><strong>${n} ${unit.split(' ')[0]}</strong><span>${html(centerLabel)}</span></div>
+      <div class="donut-center"><strong>${n}${unit ? ' ' + unit : ''}</strong><span>${html(centerLabel)}</span></div>
     </div>
     ${list.length ? `<div class="legend" aria-label="${html(legendLabel)}">${list.map(([name,value], i) => `<button type="button" ${legendAttrs(name)}>
-      <i class="swatch" style="background:${colorFor(name, i)}"></i><span>${html(labelFor(name))}</span><strong>${formatCompact(value).join(' ')}</strong><span class="share">${percent(value / total * 100)}</span>
+      <i class="swatch" style="background:${colorFor(name, i)}"></i><span>${html(labelFor(name))}</span><strong>${formatCompact(value).filter(Boolean).join(' ')}</strong><span class="share">${percent(value / total * 100)}</span>
     </button>`).join('')}</div>` : `<p class="empty">${html(emptyMessage)}</p>`}
     </div></section>`;
 }
@@ -1153,6 +1160,7 @@ function renderMain() {
   main.classList.toggle('page-productAnalytics', state.page === 'productAnalytics');
   main.classList.toggle('page-customerAnalytics', state.page === 'customerAnalytics');
   main.classList.toggle('page-rfm', state.page === 'rfm');
+  main.classList.toggle('page-warehouseDashboard', state.page === 'warehouseDashboard');
   if (state.data.locked || state.data.mustChange) { main.innerHTML=loginLanding(); return; }
   const page = navigation[state.page];
   const view = businessViews;
