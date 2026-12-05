@@ -1450,7 +1450,7 @@ function renderWarehouseDashboard() {
   donutChart(stock,{mode:'sum',groupBy:s=>s.category,valueFor:s=>s.actualQty,
     title:'Cơ cấu tồn kho theo nhóm sản phẩm',caption:'Theo số lượng tồn thực tế',
     emptyMessage:'Chưa có dữ liệu tồn kho.',centerLabel:'Tổng tồn kho',filterKey:'none',
-    palette:warehouseGroupPalette,legendLabel:'Tồn thực tế và tỷ lệ theo nhóm sản phẩm'})+
+    palette:warehouseGroupPalette,legendLabel:'Tồn thực tế và tỷ lệ theo nhóm sản phẩm',arcLabels:true})+
   barList(stockLimit===10?'Top 10 sản phẩm tồn cao':'Top 5 sản phẩm tồn cao','Theo tồn thực tế',topStock.map(s=>({label:s.sku+' · '+s.name,value:s.actualQty})),'wide')+
   barList(outLimit===10?'Top 10 sản phẩm xuất nhiều':'Top 5 sản phẩm xuất nhiều','Theo tổng số lượng đã xuất',topOut.map(s=>({label:s.sku+' · '+s.name,value:s.totalOut})),'wide');
 }

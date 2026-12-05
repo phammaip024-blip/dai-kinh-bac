@@ -528,6 +528,17 @@ td .row-actions { flex-wrap: nowrap; }
   .page-productAnalytics .kpi-amount { font-size: 1.5rem; }
 }
 .page-warehouseDashboard .kpi-amount { font-size: clamp(1.05rem, 1.5vw, 1.5rem); overflow: hidden; text-overflow: ellipsis; }
+.page-warehouseDashboard .donut-zone { display: flex; align-items: center; gap: 32px; padding: 14px 24px 22px; }
+.page-warehouseDashboard .donut { width: 230px; height: 230px; margin: 0; flex: 0 0 auto; }
+.page-warehouseDashboard .donut-center strong { font-size: 1.7rem; }
+.page-warehouseDashboard .donut-center span { font-size: .88rem; }
+.page-warehouseDashboard .legend { flex: 1; min-width: 0; gap: 8px; }
+.page-warehouseDashboard .legend button { font-size: .95rem; padding: 7px 9px; }
+.page-warehouseDashboard .swatch { width: 11px; height: 11px; }
+@media (max-width: 645px) {
+  .page-warehouseDashboard .donut-zone { flex-direction: column; padding: 12px 14px 18px; }
+  .page-warehouseDashboard .donut { width: 170px; height: 170px; }
+}
 
 /* Dashboard 04 - Phân tích khách hàng: giữ font Segoe UI riêng cho trang này. */
 .page-customerAnalytics { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }

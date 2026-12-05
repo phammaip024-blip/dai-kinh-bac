@@ -40,6 +40,14 @@ const addMonths = (key, offset) => {
 };
 const valueOf = row => row.qty * row.price;
 const percent = n => one.format(n) + '%';
+const srgbToLinear = c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+const relLuminance = hex => {
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return 0;
+  const n = parseInt(hex.slice(1), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(c => srgbToLinear(c / 255));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const textOnFill = hex => relLuminance(hex) > 0.179 ? '#0b0b0b' : '#ffffff';
 const main = document.querySelector('#content');
 const dialog = document.querySelector('#dialog');
 const sidebar = document.querySelector('#sidebar');
@@ -464,14 +472,24 @@ function donutChart(rows, options = {}) {
   const formatFull = mode === 'revenue' ? showMoney : n => (nf.format(n) + ' ' + unitWord).trim();
   const [n, unit] = formatCompact(total);
   const circumference = 2 * Math.PI * 46;
+  const { arcLabels = false, arcLabelMinShare = 0.06 } = options;
   let offset = 0;
   const colorFor = (name, index) => colorBy ? colorBy(name) : colors[index % colors.length];
   const arcs = list.map(([name, value], index) => {
     const len = circumference * value / total;
     const length = list.length === 1 ? len : Math.max(0, len - 2.3);
-    const svg = `<circle cx="60" cy="60" r="46" fill="none" stroke="${colorFor(name, index)}" stroke-width="15" stroke-dasharray="${length} ${circumference}" stroke-dashoffset="${-offset}"><title>${html(labelFor(name))} · ${formatFull(value)}</title></circle>`;
+    const color = colorFor(name, index);
+    const circle = `<circle cx="60" cy="60" r="46" fill="none" stroke="${color}" stroke-width="15" stroke-dasharray="${length} ${circumference}" stroke-dashoffset="${-offset}"><title>${html(labelFor(name))} · ${formatFull(value)}</title></circle>`;
+    const share = value / total;
+    let label = '';
+    if (arcLabels && share >= arcLabelMinShare) {
+      const theta = (offset + len / 2) / circumference * 2 * Math.PI;
+      const lx = (60 + 46 * Math.cos(theta)).toFixed(2);
+      const ly = (60 + 46 * Math.sin(theta)).toFixed(2);
+      label = `<text x="${lx}" y="${ly}" transform="rotate(90 ${lx} ${ly})" text-anchor="middle" dominant-baseline="central" font-size="10" font-weight="700" fill="${textOnFill(color)}" pointer-events="none">${Math.round(share * 100)}%</text>`;
+    }
     offset += len;
-    return svg;
+    return circle + label;
   }).join('');
   const activeValue = filterKey === 'product' ? (name => 'group:' + name) : (name => name);
   const legendAttrs = name => clickAction
