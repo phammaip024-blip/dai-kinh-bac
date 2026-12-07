@@ -543,16 +543,30 @@ const invalid=sampleCsv.replace('5100000','5.100.000');
 assert.equal((await file('validate',invalid)).needsFix,1);
 await file('commit',invalid,'bad.csv',422);
 const checked=await file('validate',sampleCsv);
-assert.deepEqual([checked.valid,checked.orderCount,checked.revenue],[3,2,24200000]);
+assert.deepEqual([checked.valid,checked.orderCount,checked.revenue],[4,3,26800000]);
 let imported=await file('commit',sampleCsv,'sale.csv',201);
 assert.ok(imported.workspace.rows.some(row=>row.order==='NHAP-MAU-001'));
+const newCustomer=await env.DB.prepare('SELECT * FROM customer_directory WHERE code=?').bind('KH-MAU-901').first();
+assert.equal(newCustomer.sector,'Thương mại');
+assert.equal(newCustomer.company_size,'small');
+assert.equal(newCustomer.phone,'0901234567');
+assert.equal(newCustomer.email,'lienhe@mautest.vn');
+
+const legacyFormatCsv='MaDonHang,NgayBan,MaKhachHang,MaSanPham,SoLuong,DonGia,TenKhachHang,NhanVienPhuTrach\r\n'+
+  'NHAP-CU-001,2026-11-30,KH-MAU-902,CHN-080,2,520000,Khach hang khong co cot B2B,lan\r\n';
+const legacyImport=await file('commit',legacyFormatCsv,'legacy.csv',201);
+assert.ok(legacyImport.workspace.rows.some(row=>row.order==='NHAP-CU-001'));
+const legacyCustomer=await env.DB.prepare('SELECT * FROM customer_directory WHERE code=?').bind('KH-MAU-902').first();
+assert.equal(legacyCustomer.sector,'Khác');
+assert.equal(legacyCustomer.company_size,null);
+
 await file('commit',sampleCsv,'sale.csv',422);
 let xlsx=await expect(get('/templates/ban-hang-mau.xlsx'),200);
 assert.equal(xlsx[0],0x50);
 let workbookValidation=await file('validate',xlsx,'mau.xlsx');
-assert.equal(workbookValidation.total,3);
-assert.equal(workbookValidation.needsFix,3);
-assert.equal(workbookValidation.duplicates,3);
+assert.equal(workbookValidation.total,4);
+assert.equal(workbookValidation.needsFix,4);
+assert.equal(workbookValidation.duplicates,4);
 let plan=await post('payments/save',{order:'NHAP-MAU-001',date:'2026-11-30',amount:5000000,method:'transfer'});
 assert.ok(plan.payments.some(item=>item.order_code==='NHAP-MAU-001'&&item.amount===5000000));
 await post('payments/save',{order:'NHAP-MAU-001',date:'2026-11-30',amount:13000000,method:'transfer'},409);
@@ -567,6 +581,46 @@ await post('orders/revenue',{order:canceledDemoOrder,revenueRecorded:true},422);
 await post('orders/revenue',{order:activeDemoOrder,revenueRecorded:true},404);
 
 manager=await role('manager');
+
+const b2bTemplateXlsx=await expect(get('/templates/khach-hang-b2b-mau.xlsx'),200);
+assert.equal(b2bTemplateXlsx[0],0x50);
+const b2bCsv1='MaKhachHang,NganhNghe,QuyMoDoanhNghiep,KhuVuc,NguoiLienHe,DienThoai,Email,DiaChi\r\n'+
+  'KH-001,Thương mại,Vừa,NAM,Trần Thị B,0912345678,contact@kh001.vn,45 Đường XYZ Q.1\r\n'+
+  'KH-999,Khác,Nhỏ,BAC,,,,\r\n';
+const b2bValidate1=await expect(call('/api/customers/b2b-import/validate',{method:'POST',upload:b2bCsv1,filename:'b2b1.csv'}),200);
+assert.equal(b2bValidate1.total,2);
+assert.equal(b2bValidate1.valid,1);
+assert.equal(b2bValidate1.needsFix,1);
+assert.ok(b2bValidate1.rows.find(row=>row.code==='KH-999').message.includes('chưa tồn tại'));
+await expect(call('/api/customers/b2b-import/commit',{method:'POST',upload:b2bCsv1,filename:'b2b1.csv'}),422);
+const b2bCsv1Fixed='MaKhachHang,NganhNghe,QuyMoDoanhNghiep,KhuVuc,NguoiLienHe,DienThoai,Email,DiaChi\r\n'+
+  'KH-001,Thương mại,Vừa,NAM,Trần Thị B,0912345678,contact@kh001.vn,45 Đường XYZ Q.1\r\n';
+const b2bCommit1=await expect(call('/api/customers/b2b-import/commit',{method:'POST',upload:b2bCsv1Fixed,filename:'b2b1.csv'}),201);
+assert.equal(b2bCommit1.valid,1);
+const kh001After1=await env.DB.prepare('SELECT * FROM customer_directory WHERE code=?').bind('KH-001').first();
+assert.equal(kh001After1.sector,'Thương mại');
+assert.equal(kh001After1.company_size,'medium');
+assert.equal(kh001After1.branch,'NAM');
+assert.equal(kh001After1.contact,'Trần Thị B');
+assert.equal(kh001After1.phone,'0912345678');
+assert.equal(kh001After1.email,'contact@kh001.vn');
+
+const b2bCsv2='MaKhachHang,NganhNghe,QuyMoDoanhNghiep,KhuVuc,NguoiLienHe,DienThoai,Email,DiaChi\r\n'+
+  'KH-001,,,,,,,\r\n';
+const b2bCommit2=await expect(call('/api/customers/b2b-import/commit',{method:'POST',upload:b2bCsv2,filename:'b2b2.csv'}),201);
+assert.equal(b2bCommit2.rows[0].message,'Không có thay đổi.');
+const kh001After2=await env.DB.prepare('SELECT * FROM customer_directory WHERE code=?').bind('KH-001').first();
+assert.equal(kh001After2.sector,'Thương mại');
+assert.equal(kh001After2.company_size,'medium');
+assert.equal(kh001After2.phone,'0912345678');
+
+const b2bCsvBadSize='MaKhachHang,QuyMoDoanhNghiep\r\nKH-001,Khong hop le\r\n';
+assert.equal((await expect(call('/api/customers/b2b-import/validate',{method:'POST',upload:b2bCsvBadSize,filename:'bad.csv'}),200)).needsFix,1);
+
+await role('ketoan');
+await expect(call('/api/customers/b2b-import/validate',{method:'POST',upload:b2bCsv1Fixed,filename:'b2b.csv'}),403);
+manager=await role('manager');
+
 let deliveryUpdate=await post('orders/delivery',{order:'NHAP-MAU-001',deliveryStatus:'delivered'});
 assert.ok(deliveryUpdate.rows.some(row=>row.order==='NHAP-MAU-001'&&row.deliveryStatus==='delivered'));
 await post('orders/revenue',{order:'NHAP-MAU-001',revenueRecorded:true},403);
@@ -711,4 +765,107 @@ assert.equal(recovered.profile.id,'ketoan');
 await post('logout',{});
 await post('login',{username:'ketoan',password:recoveryTemporary},401);
 assert.equal((await post('login',{username:'ketoan',password:recoveryReplacement})).profile.id,'ketoan');
-console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes and eight business modules.');
+
+const clusterPeriod={start:'2026-01-01',end:'2026-11-30',asOf:'2026-11-30',branch:'NAM'};
+await post('clusters/run',{...clusterPeriod,rfm:true,k:3},403);
+manager=await role('manager');
+await post('clusters/run',{...clusterPeriod,k:3},422);
+let clusterScan=await post('clusters/scan',{...clusterPeriod,rfm:true,ks:[1,2,3]});
+assert.ok(clusterScan.includedCount>0 && clusterScan.excludedCount>0);
+assert.equal(clusterScan.scan.find(item=>item.k===1).silhouette,null);
+const n=clusterScan.includedCount;
+await post('clusters/run',{...clusterPeriod,rfm:true,industry:true,k:n+1,seed:42},422);
+const clusterAttrs={...clusterPeriod,rfm:true,industry:true,region:true,k:Math.min(3,n),seed:42};
+let clusterRun=await post('clusters/run',clusterAttrs,201);
+assert.equal(clusterRun.run.k,clusterAttrs.k);
+assert.equal(clusterRun.clusters.length,clusterAttrs.k);
+assert.equal(clusterRun.clusters.reduce((sum,item)=>sum+item.size,0),clusterRun.run.included_count);
+assert.equal(clusterRun.run.excluded_reasons.noTransaction,clusterRun.run.excluded_count);
+assert.ok(clusterRun.clusters.every(item=>item.explanation.length>0));
+let clusterRun2=await post('clusters/run',clusterAttrs,201);
+assert.equal(clusterRun.run.inertia,clusterRun2.run.inertia);
+const clusterLabelsA=new Map(clusterRun.results.map(item=>[item.code,item.cluster]));
+assert.ok(clusterRun2.results.every(item=>clusterLabelsA.get(item.code)===item.cluster));
+
+let clusterEdge=await post('clusters/run',{...clusterPeriod,rfm:true,k:n},201);
+assert.ok(clusterEdge.run.silhouette===null || (clusterEdge.run.silhouette>=-1 && clusterEdge.run.silhouette<=1));
+
+let clusterCompare=await expect(get('/api/clusters/compare?a='+clusterRun.run.id+'&b='+clusterRun2.run.id),200);
+assert.equal(clusterCompare.movedCount,0);
+
+await post('clusters/label',{run_id:clusterRun.run.id,cluster:0,name:'Khách hàng tiềm năng',description:'Ghi chú kiểm thử.'});
+let clusterLabeled=await expect(get('/api/clusters/run?id='+clusterRun.run.id),200);
+assert.equal(clusterLabeled.clusters[0].name,'Khách hàng tiềm năng');
+assert.equal(clusterLabeled.clusters[0].cluster,0);
+
+let clusterSizeRun=await post('clusters/run',{...clusterPeriod,rfm:false,companySize:true,industry:true,k:2,seed:7},201);
+const sizeStats=clusterSizeRun.run.preprocessing.categorical.find(item=>item.name==='CompanySize');
+assert.equal(sizeStats.missing,sizeStats.total-2);
+
+let clusterStaff=await post('login',{username:'lan',password:replacement});
+let clusterStaffRead=await expect(get('/api/clusters/run?id='+clusterRun.run.id),200);
+assert.ok(clusterStaffRead.results.length<=clusterRun.results.length);
+assert.ok(clusterStaffRead.results.every(item=>clusterStaff.customers.some(customer=>customer.code===item.code)));
+await post('clusters/run',{...clusterAttrs,seed:9},403);
+
+await role('admin');
+await post('clusters/run',{...clusterAttrs,seed:9},403);
+await expect(get('/api/clusters/run?id='+clusterRun.run.id),403);
+await post('account/save',editAccount('minh','sales','Trần Minh',{analyze_allowed:false}));
+await post('login',{username:'minh',password:credential});
+await expect(get('/api/clusters/run?id='+clusterRun.run.id),403);
+await post('clusters/scan',clusterPeriod,403);
+
+await post('login',{username:'lan',password:replacement});
+await post('clusters/demo/generate',{},403);
+await role('manager');
+assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE code LIKE 'KHDEMO-%'").first()).n,0);
+let clusterDemo=await post('clusters/demo/generate',{perArchetype:5,seed:99});
+assert.ok(clusterDemo.clusterDemoBatch);
+const clusterDemoBatchId=clusterDemo.clusterDemoBatch.id;
+assert.equal(clusterDemo.clusterDemoBatch.customer_count,30);
+assert.ok(clusterDemo.customers.some(item=>item.code==='KHDEMO-0001'&&item.demo_batch===clusterDemoBatchId));
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM customer_directory WHERE demo_batch=?').bind(clusterDemoBatchId).first()).n,30);
+const demoOrderCount=(await env.DB.prepare('SELECT COUNT(*) AS n FROM orders WHERE demo_batch=?').bind(clusterDemoBatchId).first()).n;
+assert.ok(demoOrderCount>30);
+const demoLineCount=(await env.DB.prepare('SELECT COUNT(*) AS n FROM sales_lines WHERE order_code IN (SELECT code FROM orders WHERE demo_batch=?)').bind(clusterDemoBatchId).first()).n;
+assert.ok(demoLineCount>=demoOrderCount);
+await post('clusters/demo/generate',{},422);
+
+assert.ok(!clusterDemo.rows.some(row=>row.order.startsWith('CLDEMO-')));
+assert.ok(!clusterDemo.salesOrders.some(order=>order.code.startsWith('CLDEMO-')));
+assert.ok(!clusterDemo.payments.some(p=>p.order_code&&p.order_code.startsWith('CLDEMO-')));
+
+const demoPeriod={start:'2025-01-01',end:'2026-12-07',asOf:'2026-12-07'};
+let demoScanExcluded=await post('clusters/scan',{...demoPeriod,rfm:true,industry:true,demoMode:'real',ks:[2,3]});
+let demoScanOnlyDemo=await post('clusters/scan',{...demoPeriod,rfm:true,industry:true,demoMode:'demo',ks:[2,3]});
+let demoScanIncluded=await post('clusters/scan',{...demoPeriod,rfm:true,industry:true,demoMode:'all',ks:[2,3]});
+assert.ok(demoScanIncluded.includedCount>demoScanExcluded.includedCount);
+assert.equal(demoScanExcluded.includedCount+demoScanOnlyDemo.includedCount,demoScanIncluded.includedCount);
+assert.equal(demoScanIncluded.includedCount-demoScanExcluded.includedCount<=30,true);
+
+let demoRun=await post('clusters/run',{...demoPeriod,rfm:true,industry:true,region:true,companySize:true,productGroup:true,demoMode:'all',k:6,seed:5},201);
+assert.equal(demoRun.run.included_count,demoScanIncluded.includedCount);
+assert.equal(demoRun.run.attributes.demoMode,'all');
+assert.equal(demoRun.run.preprocessing.sourceCounts.real+demoRun.run.preprocessing.sourceCounts.demo,demoRun.run.included_count);
+assert.ok(demoRun.results.some(item=>item.code.startsWith('KHDEMO-')));
+assert.ok(demoRun.clusters.every(item=>item.explanation.length>0));
+const demoSizeStats=demoRun.run.preprocessing.categorical.find(item=>item.name==='CompanySize');
+assert.ok(demoSizeStats.missing<demoSizeStats.total);
+
+let demoOnlyRun=await post('clusters/run',{...demoPeriod,rfm:true,industry:true,demoMode:'demo',k:2,seed:3},201);
+assert.ok(demoOnlyRun.results.every(item=>item.code.startsWith('KHDEMO-')));
+assert.equal(demoOnlyRun.run.preprocessing.sourceCounts.real,0);
+
+await post('login',{username:'lan',password:replacement});
+await post('clusters/demo/clear',{},403);
+await role('manager');
+let clusterDemoCleared=await post('clusters/demo/clear',{});
+assert.equal(clusterDemoCleared.clusterDemoBatch,null);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM cluster_demo_batches').first()).n,0);
+assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE code LIKE 'KHDEMO-%'").first()).n,0);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM customer_directory WHERE demo_batch=?').bind(clusterDemoBatchId).first()).n,0);
+assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM orders WHERE demo_batch=?').bind(clusterDemoBatchId).first()).n,0);
+await post('clusters/demo/clear',{},404);
+
+console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes, eight business modules and K-Means demo data generation.');

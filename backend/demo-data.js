@@ -74,8 +74,9 @@ function seedSales() {
 
 export const sales = seedSales();
 export const sampleCsv = [
-  'MaDonHang,NgayBan,MaKhachHang,MaSanPham,SoLuong,DonGia,MaDong,TenKhachHang,NhanVienPhuTrach,TenSanPham,NhomSanPham,MaChiNhanh,TrangThai',
-  'NHAP-MAU-001,2026-11-29,KH-001,MTR-075,2,5100000,,,,,,BAC,completed',
-  'NHAP-MAU-001,2026-11-29,KH-001,INV-220,1,6200000,,,,,,BAC,completed',
-  'NHAP-MAU-002,2026-11-30,KH-002,GBX-063,3,2600000,,,,,,BAC,completed'
+  'MaDonHang,NgayBan,MaKhachHang,MaSanPham,SoLuong,DonGia,MaDong,TenKhachHang,NhanVienPhuTrach,TenSanPham,NhomSanPham,MaChiNhanh,TrangThai,NganhNghe,QuyMoDoanhNghiep,NguoiLienHe,DienThoai,Email,DiaChi',
+  'NHAP-MAU-001,2026-11-29,KH-001,MTR-075,2,5100000,,,,,,BAC,completed,,,,,,',
+  'NHAP-MAU-001,2026-11-29,KH-001,INV-220,1,6200000,,,,,,BAC,completed,,,,,,',
+  'NHAP-MAU-002,2026-11-30,KH-002,GBX-063,3,2600000,,,,,,BAC,completed,,,,,,',
+  'NHAP-MAU-003,2026-11-30,KH-MAU-901,CHN-080,5,520000,,Công ty TNHH Mẫu Mới,lan,,,NAM,completed,Thương mại,Nhỏ,Nguyễn Văn A,0901234567,lienhe@mautest.vn,123 Đường ABC Quận 1 TP.HCM'
 ].join('\r\n') + '\r\n';

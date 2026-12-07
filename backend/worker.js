@@ -267,7 +267,25 @@ async function validateCsv(db, csv, account) {
     if (fixedProduct && pName && pName !== fixedProduct.name) { fail('TenSanPham', 'tên "' + pName + '" khác với tên đã lưu "' + fixedProduct.name + '" cho SKU ' + sku + '.'); continue; }
     if (fixedProduct && pCategory && pCategory !== fixedProduct.category) { fail('NhomSanPham', 'nhóm "' + pCategory + '" khác với nhóm đã lưu "' + fixedProduct.category + '" cho SKU ' + sku + '.'); continue; }
 
-    const c = fixedCustomer ?? {code:customer,name:cName,owner:cOwner,sector:'Khác',contact:'',phone:'',email:'',address:'',branch,revision:crypto.randomUUID()};
+    const cSector = (entry.nganhnghe || '').trim();
+    if (!fixedCustomer && cSector && !sectors.includes(cSector)) {
+      fail('NganhNghe', 'giá trị "' + cSector + '" không hợp lệ. Dùng một trong: ' + sectors.join(', ') + '.');
+      continue;
+    }
+    const cSizeResult = companySizeFromText(entry.quymodoanhnghiep);
+    if (!fixedCustomer && entry.quymodoanhnghiep && !cSizeResult.ok) {
+      fail('QuyMoDoanhNghiep', 'giá trị "' + entry.quymodoanhnghiep + '" không hợp lệ. Dùng Siêu nhỏ, Nhỏ, Vừa hoặc Lớn.');
+      continue;
+    }
+    const cContact = (entry.nguoilienhe || '').trim();
+    const cPhone = (entry.dienthoai || '').trim();
+    const cEmail = (entry.email || '').trim();
+    const cAddress = (entry.diachi || '').trim();
+    if (!fixedCustomer && cPhone && !/^[+\d() .-]{7,32}$/.test(cPhone)) { fail('DienThoai', 'giá trị "' + cPhone + '" không hợp lệ.'); continue; }
+    if (!fixedCustomer && cEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cEmail)) { fail('Email', 'giá trị "' + cEmail + '" không hợp lệ.'); continue; }
+
+    const c = fixedCustomer ?? {code:customer,name:cName,owner:cOwner,sector:cSector && sectors.includes(cSector) ? cSector : 'Khác',
+      company_size:cSizeResult.value,contact:cContact,phone:cPhone,email:cEmail,address:cAddress,branch,revision:crypto.randomUUID()};
     const p = fixedProduct ?? {code:sku,name:pName,category:pCategory,group_code:group.code,unit:'Cái',specs:'',price:null,enabled:1,revision:crypto.randomUUID()};
     customerMap.set(customer,c);
     productMap.set(sku,p);
@@ -312,9 +330,9 @@ async function persistImport(db, name, result, account) {
   appendInsert(db,statements,`INSERT INTO products (code,name,category)
     SELECT value->>'$.code',value->>'$.name',value->>'$.category' FROM json_each(?) WHERE 1
     ON CONFLICT(code) DO NOTHING`,productRows);
-  appendInsert(db,statements,`INSERT INTO customer_directory
+  appendInsert(db,statements,`INSERT INTO customer_directory (code,name,owner,sector,contact,phone,email,address,branch,company_size,revision)
     SELECT value->>'$.code',value->>'$.name',value->>'$.owner',value->>'$.sector',value->>'$.contact',
-    value->>'$.phone',value->>'$.email',value->>'$.address',value->>'$.branch',value->>'$.revision' FROM json_each(?)`,
+    value->>'$.phone',value->>'$.email',value->>'$.address',value->>'$.branch',value->>'$.company_size',value->>'$.revision' FROM json_each(?)`,
     customerRows.filter(row => !result.seenCustomerCodes.has(row.code)));
   appendInsert(db,statements,`INSERT INTO product_directory (code,name,group_code,unit,specs,enabled,price,product_code,revision)
     SELECT value->>'$.code',value->>'$.name',value->>'$.group_code',value->>'$.unit',value->>'$.specs',
@@ -494,6 +512,13 @@ async function api(request, db, url, visitor) {
     const result=await commitSupplierImport(db,account,directory,filename,csv);
     return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
   }
+  if (method==='POST' && (route==='/api/customers/b2b-import/validate' || route==='/api/customers/b2b-import/commit')) {
+    const {filename,csv}=await importBody(request);
+    const directory=await catalog(db);
+    if (route==='/api/customers/b2b-import/validate') return json(await previewCustomerB2BImport(db,account,directory,csv));
+    const result=await commitCustomerB2BImport(db,account,directory,filename,csv);
+    return json({...result,workspace:await readBusinessWorkspace(db,account)},201);
+  }
   if (method==='POST' && (route==='/api/warehouse/receipts/import/validate' || route==='/api/warehouse/receipts/import/commit')) {
     const {filename,sheets}=await importWorkbookBody(request);
     const [headerCsv,detailCsv]=requiredSheets(sheets,'Receipt_Header','Receipt_Detail');
@@ -520,16 +545,18 @@ async function api(request, db, url, visitor) {
   }
   if (method==='GET' && route==='/api/rfm/preview') return json(await previewRfm(db,account,await catalog(db)));
   if (method==='GET' && route==='/api/rfm/run') return json(await readRfmRun(db,account,await catalog(db),url.searchParams.get('id')));
+  if (method==='GET' && route==='/api/clusters/run') return json(await readClusterRun(db,account,await catalog(db),url.searchParams.get('id')));
+  if (method==='GET' && route==='/api/clusters/compare') return json(await compareClusterRuns(db,account,await catalog(db),url.searchParams.get('a'),url.searchParams.get('b')));
   if (method==='POST' && [
     '/api/customers/save','/api/customers/assign','/api/products/save','/api/groups/save','/api/prices/save',
     '/api/quotes/save','/api/quotes/convert','/api/requests/save','/api/sales-orders/save','/api/sales-orders/cancel','/api/sales-orders/status',
-    '/api/payments/save','/api/account/save','/api/rfm/run','/api/rfm/config',
+    '/api/payments/save','/api/account/save','/api/rfm/run','/api/rfm/config','/api/clusters/scan','/api/clusters/run','/api/clusters/label',
     '/api/orders/delivery','/api/orders/revenue','/api/product-lines/save',
     '/api/suppliers/save','/api/warehouses/save','/api/warehouse/receipts/save','/api/warehouse/receipts/confirm','/api/warehouse/receipts/cancel',
     '/api/warehouse/issues/save','/api/warehouse/issues/confirm','/api/warehouse/issues/cancel','/api/warehouse/issues/start-picking',
     '/api/warehouse/stocktakings/save','/api/warehouse/stocktakings/confirm','/api/warehouse/stocktakings/cancel',
     '/api/warehouse/min-levels/save','/api/warehouse/opening-balance/save',
-    '/api/warehouse/demo/generate','/api/warehouse/demo/clear'
+    '/api/warehouse/demo/generate','/api/warehouse/demo/clear','/api/clusters/demo/generate','/api/clusters/demo/clear'
   ].includes(route)) {
     const data=await jsonBody(request);
     if (route==='/api/account/save') await setAccount(db,account,data);
@@ -540,6 +567,12 @@ async function api(request, db, url, visitor) {
         const id=await saveRfm(db,account,directory,data);
         return json({...await readRfmRun(db,account,directory,id),workspace:await readBusinessWorkspace(db,account)},201);
       }
+      if (route==='/api/clusters/scan') return json(await scanClusters(db,account,directory,data));
+      if (route==='/api/clusters/run') {
+        const id=await saveClusterRun(db,account,directory,data);
+        return json({...await readClusterRun(db,account,directory,id),workspace:await readBusinessWorkspace(db,account)},201);
+      }
+      if (route==='/api/clusters/label') await saveClusterLabel(db,account,data);
       if (route==='/api/customers/save' || route==='/api/customers/assign') await updateCustomer(db,account,directory,data,route.endsWith('assign'));
       if (route==='/api/products/save' || route==='/api/prices/save') await updateProduct(db,account,directory,data,route.includes('prices'));
       if (route==='/api/groups/save') await updateGroup(db,account,directory,data);
@@ -569,6 +602,8 @@ async function api(request, db, url, visitor) {
       if (route==='/api/warehouse/opening-balance/save') await saveOpeningBalance(db,account,directory,data);
       if (route==='/api/warehouse/demo/generate') await generateWarehouseDemo(db,account,directory,data);
       if (route==='/api/warehouse/demo/clear') await clearWarehouseDemo(db,account,data);
+      if (route==='/api/clusters/demo/generate') await generateClusterDemo(db,account,directory,data);
+      if (route==='/api/clusters/demo/clear') await clearClusterDemo(db,account,data);
     }
     const updated=await findAccount(db,account.username);
     if (updated.auth_version !== account.auth_version) {
@@ -604,9 +639,11 @@ export default {
         const signedIn=await readSession(env.DB,request,visitor);
         if (!signedIn || signedIn.account.must_change_password) throw new HttpError(401,'Đăng nhập để tải tệp mẫu.');
         const warehouseTemplate=url.pathname.startsWith('/templates/ton-kho-mau');
+        const customerB2BTemplate=url.pathname.startsWith('/templates/khach-hang-b2b-mau');
         const profile=baseView(signedIn.account);
-        if (warehouseTemplate ? !profile.canWarehouseOps : !profile.canImport) {
-          throw new HttpError(403,warehouseTemplate ? 'Tài khoản chưa có quyền thao tác kho.' : 'Tài khoản chưa có quyền nhập dữ liệu.');
+        if (warehouseTemplate ? !profile.canWarehouseOps : customerB2BTemplate ? !profile.canCustomers : !profile.canImport) {
+          throw new HttpError(403,warehouseTemplate ? 'Tài khoản chưa có quyền thao tác kho.' :
+            customerB2BTemplate ? 'Tài khoản chưa có quyền quản lý khách hàng.' : 'Tài khoản chưa có quyền nhập dữ liệu.');
         }
       }
       if (request.method !== 'GET') throw new HttpError(405, 'Phương thức không được hỗ trợ.');
@@ -626,9 +663,17 @@ export default {
           return respond(makeWorkbook(openingBalanceTemplateRows), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 200, {
             'Content-Disposition': 'attachment; filename="dai-kinh-bac-ton-kho-mau.xlsx"'
           });
+        case '/templates/khach-hang-b2b-mau.xlsx':
+          return respond(makeWorkbook(customerB2BTemplateRows), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 200, {
+            'Content-Disposition': 'attachment; filename="dai-kinh-bac-khach-hang-b2b-mau.xlsx"'
+          });
         case '/templates/ton-kho-mau.csv':
           return respond('\uFEFF' + openingBalanceTemplateCsv, 'text/csv; charset=utf-8', 200, {
             'Content-Disposition': 'attachment; filename="dai-kinh-bac-ton-kho-mau.csv"'
+          });
+        case '/templates/khach-hang-b2b-mau.csv':
+          return respond('﻿' + customerB2BTemplateCsv, 'text/csv; charset=utf-8', 200, {
+            'Content-Disposition': 'attachment; filename="dai-kinh-bac-khach-hang-b2b-mau.csv"'
           });
         default: throw new HttpError(404, 'Không tìm thấy trang.');
       }

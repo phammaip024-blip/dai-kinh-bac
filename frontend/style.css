@@ -253,6 +253,15 @@ tbody tr:hover { background: var(--field); }
 .risk-card-ratio { font-size: .79rem; color: var(--brand-strong); font-weight: 700; margin: 0; }
 .risk-card-advice { font-size: .81rem; color: var(--ink); margin: 0; }
 .risk-priority-foot { padding: 0 15px 13px; }
+.cluster-card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,260px), 1fr)); gap: 10px; padding: 11px 15px 13px; }
+.cluster-card {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 11px 12px; box-shadow: var(--shadow);
+}
+.cluster-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cluster-card-head strong { font-size: .92rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cluster-card p { font-size: .82rem; color: var(--muted); margin: 0; }
+.cluster-explanation { color: var(--ink); }
 .score { font-variant-numeric: tabular-nums; border-radius: 5px; background: var(--brand-wash); padding: 3px 6px; font-weight: 750; letter-spacing: .06em; }
 .method { padding: 11px 14px; margin-bottom: 14px; font-size: .84rem; color: var(--muted); }
 .method summary { color: var(--brand-strong); cursor: pointer; font-weight: 750; }

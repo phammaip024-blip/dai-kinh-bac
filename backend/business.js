@@ -11,7 +11,23 @@ const openingBalanceTemplateRows = [
   ['MA-SKU-VI-DU','Tên sản phẩm (chỉ để đối chiếu; không dùng để liên kết)','Cái','100','150000','Xóa dòng ví dụ này trước khi nhập dữ liệu thật.']
 ];
 const openingBalanceTemplateCsv = openingBalanceTemplateRows.map(row => row.join(',')).join('\r\n') + '\r\n';
+const customerB2BTemplateRows = [
+  ['MaKhachHang','NganhNghe','QuyMoDoanhNghiep','KhuVuc','NguoiLienHe','DienThoai','Email','DiaChi'],
+  ['KH-001','Sản xuất','Vừa','BAC','Nguyễn Văn A','0901234567','lienhe@khachhang.vn','123 Đường ABC, Hà Nội']
+];
+const customerB2BTemplateCsv = customerB2BTemplateRows.map(row => row.join(',')).join('\r\n') + '\r\n';
 const sectors = ['Sản xuất','Thương mại','Chế tạo máy','Dịch vụ kỹ thuật','Khác'];
+const companySizes = [{code:'micro',name:'Siêu nhỏ'},{code:'small',name:'Nhỏ'},{code:'medium',name:'Vừa'},{code:'large',name:'Lớn'}];
+const allowedCompanySize = value => !value || companySizes.some(item => item.code === value);
+function companySizeFromText(value) {
+  const text = normalizeImportText(value);
+  if (!text) return { ok:true, value:null };
+  const byCode = companySizes.find(item => item.code === text);
+  if (byCode) return { ok:true, value:byCode.code };
+  const byName = companySizes.find(item => normalizeImportText(item.name) === text);
+  if (byName) return { ok:true, value:byName.code };
+  return { ok:false, value:null };
+}
 const paymentMethods = { transfer:'Chuyển khoản', cash:'Tiền mặt', other:'Khác' };
 const orderStatuses = { pending:'Mới', confirmed:'Đã xác nhận', completed:'Hoàn thành', canceled:'Đã hủy' };
 const deliveryStatuses = { delivered:'Hoàn thành', pending:'Chưa hoàn thành' };
@@ -181,12 +197,14 @@ function permittedCustomer(account, customerMap, code) {
   return customer;
 }
 
-async function allSales(db,account,customerMap) {
+async function allSales(db,account,customerMap,{demoMode='real'}={}) {
   const salesScope = account.role === 'sales';
-  const query = 'SELECT l.order_code AS "order", o.sale_date AS date, o.customer, l.line_code AS line, l.sku, l.quantity AS qty, l.unit_price AS price, o.branch, o.status, o.delivery_status AS deliveryStatus, o.revenue_recorded AS revenueRecorded FROM sales_lines l JOIN orders o ON o.code=l.order_code JOIN customers c ON c.code=o.customer LEFT JOIN customer_directory d ON d.code=o.customer';
-  const scopedQuery = query + ' WHERE (CASE WHEN d.code IS NULL THEN c.owner ELSE d.owner END) = ?';
+  const demoFilter = demoMode==='all' ? '1=1' : demoMode==='demo' ? 'o.demo_batch IS NOT NULL' : 'o.demo_batch IS NULL';
+  const query = 'SELECT l.order_code AS "order", o.sale_date AS date, o.customer, l.line_code AS line, l.sku, l.quantity AS qty, l.unit_price AS price, o.branch, o.status, o.delivery_status AS deliveryStatus, o.revenue_recorded AS revenueRecorded FROM sales_lines l JOIN orders o ON o.code=l.order_code JOIN customers c ON c.code=o.customer LEFT JOIN customer_directory d ON d.code=o.customer WHERE ' + demoFilter;
+  const scopedQuery = query + ' AND (CASE WHEN d.code IS NULL THEN c.owner ELSE d.owner END) = ?';
   const imports = salesScope ? await dbRows(db,scopedQuery,account.username) : await dbRows(db,query);
-  return [...archivedOrders.filter(row => canSeeCustomer(account,customerMap.get(row.customer))),...imports]
+  const archived = demoMode==='demo' ? [] : archivedOrders;
+  return [...archived.filter(row => canSeeCustomer(account,customerMap.get(row.customer))),...imports]
     .filter(row => canSeeCustomer(account,customerMap.get(row.customer)));
 }
 
@@ -244,6 +262,9 @@ async function readBusinessWorkspace(db,account) {
     dbRows(db,'SELECT * FROM customer_requests WHERE assignee=? ORDER BY received_date DESC,code DESC',account.username) :
     dbRows(db,'SELECT * FROM customer_requests ORDER BY received_date DESC,code DESC')) : [];
   const periods = profile.canAnalyze ? await dbRows(db,'SELECT id,start_date,end_date,as_of,branch,product,created FROM rfm_runs ORDER BY created DESC,id DESC LIMIT 30') : [];
+  const clusterRuns = profile.canAnalyze ? await dbRows(db,
+    'SELECT id,start_date,end_date,as_of,k,inertia,silhouette,iterations,converged,included_count,excluded_count,attributes,created FROM cluster_runs ORDER BY created DESC,id DESC LIMIT 30') : [];
+  const clusterDemoBatch = profile.canAnalyze ? await db.prepare('SELECT * FROM cluster_demo_batches ORDER BY created_at DESC LIMIT 1').first() : null;
   const ownerNames = Object.fromEntries([...users.values()].filter(user => user.role === 'sales').map(user => [user.username,user.name]));
   const warehouseNames = Object.fromEntries([...users.values()].filter(user => user.role === 'warehouse').map(user => [user.username,user.name]));
   return {
@@ -251,7 +272,7 @@ async function readBusinessWorkspace(db,account) {
     rows, customers:allowedCustomers, products:[...productMap.values()], groups:[...groupMap.values()],
     productLines:[...productLineMap.values()].map(line => ({...line, groupName:groupMap.get(line.group_code)?.name ?? 'Khác'})),
     categories:[...groupMap.values()].map(group => group.name), branches:branches.filter(branch => account.role !== 'sales' || allowedBranches.has(branch.code)),
-    sectors, ownerNames, warehouseNames, date:rows.reduce((last,row) => row.date > last ? row.date : last,snapshotDate),
+    sectors, companySizes, ownerNames, warehouseNames, date:rows.reduce((last,row) => row.date > last ? row.date : last,snapshotDate),
     batches:profile.canImport || account.role === 'admin'
       ? await (account.role === 'sales' ?
         dbRows(db,'SELECT filename,created_at AS date,lines,orders,operator FROM batches WHERE operator=? ORDER BY created_at DESC LIMIT 40',account.username) :
@@ -278,13 +299,13 @@ async function readBusinessWorkspace(db,account) {
     warehouseStaff:profile.canWarehouseOps ? [...users.values()].filter(user => user.role === 'warehouse' && user.enabled).map(({username,name}) => ({username,name})) : [],
     audit:account.role === 'admin' ? await dbRows(db,'SELECT at,actor,action,target,note FROM dkb_audit ORDER BY at DESC,id DESC LIMIT 80') : [],
     prices:profile.canProducts ? await dbRows(db,'SELECT * FROM price_changes ORDER BY at DESC LIMIT 150') : [],
-    periods, config
+    periods, clusterRuns, clusterDemoBatch, config
   };
 }
 
 const revisionChanges = result => Number(result.meta?.changes ?? result.changes ?? 0);
 const fieldsByTable = {
-  customer_directory:['code','name','owner','sector','contact','phone','email','address','branch','revision'],
+  customer_directory:['code','name','owner','sector','contact','phone','email','address','branch','company_size','revision'],
   product_directory:['code','name','group_code','unit','specs','enabled','price','product_code','revision'],
   product_groups:['code','name','notes','enabled','revision'],
   product_lines:['code','name','group_code','enabled','revision'],
@@ -336,12 +357,13 @@ async function updateCustomer(db,account,directory,data,assignOnly) {
   const branch = asText(data.branch,4);
   const phone = asText(data.phone,32);
   const email = asText(data.email);
-  if (!name || !sectors.includes(sector) || !allowedBranch(branch) || (phone && !/^[+\d() .-]{7,32}$/.test(phone)) ||
-      (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
-    throw new HttpError(422,'Hãy kiểm tra tên, lĩnh vực, chi nhánh, số điện thoại và email.');
+  const companySize = asText(data.company_size,8) || null;
+  if (!name || !sectors.includes(sector) || !allowedBranch(branch) || !allowedCompanySize(companySize) ||
+      (phone && !/^[+\d() .-]{7,32}$/.test(phone)) || (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
+    throw new HttpError(422,'Hãy kiểm tra tên, lĩnh vực, chi nhánh, quy mô, số điện thoại và email.');
   }
   return saveRecord(db,'customer_directory',{
-    code,name,owner,sector,branch,phone,email,contact:asText(data.contact),address:asText(data.address,250)
+    code,name,owner,sector,branch,company_size:companySize,phone,email,contact:asText(data.contact),address:asText(data.address,250)
   },current?.revision,account.username,current ? 'Sửa hồ sơ khách hàng' : 'Thêm khách hàng');
 }
 
@@ -664,7 +686,7 @@ async function lookupOrder(db,code) {
   return db.prepare('SELECT * FROM orders WHERE code=?').bind(code).first();
 }
 async function orderList(db,account,directory) {
-  const headers = await dbRows(db,'SELECT * FROM orders ORDER BY sale_date DESC,code DESC LIMIT 300');
+  const headers = await dbRows(db,'SELECT * FROM orders WHERE demo_batch IS NULL ORDER BY sale_date DESC,code DESC LIMIT 300');
   const visible = headers.filter(header => canSeeCustomer(account,directory.customerMap.get(header.customer)));
   if (!visible.length) return [];
   const codes = visible.map(header => header.code);
@@ -1583,6 +1605,77 @@ async function commitSupplierImport(db,account,directory,filename,csv) {
   return preview;
 }
 
+const customerB2BImportKeys = ['makhachhang','nganhnghe','quymodoanhnghiep','khuvuc','nguoilienhe','dienthoai','email','diachi'];
+function classifyCustomerB2BImportRow(account,customerMap,seenCodes,raw) {
+  const code = String(raw.makhachhang ?? '').trim().toUpperCase();
+  const base = {line:raw.line,code,status:'invalid',message:''};
+  if (!code || !isCode(code)) return {...base,message:'Dòng '+raw.line+': thiếu mã khách hàng hoặc mã không hợp lệ.'};
+  const current = customerMap.get(code);
+  if (!current) return {...base,message:'Dòng '+raw.line+': khách hàng '+code+' chưa tồn tại trong hệ thống. Hãy tạo khách hàng trước (qua màn hình Khách hàng hoặc nhập bán hàng), sau đó mới cập nhật thuộc tính.'};
+  if (!canSeeCustomer(account,current)) return {...base,message:'Dòng '+raw.line+': khách hàng '+code+' nằm ngoài phạm vi phụ trách của tài khoản đang nhập.'};
+  if (seenCodes.has(code)) return {...base,message:'Mã khách hàng '+code+' bị trùng trong tệp.'};
+  const sector = cleanOpeningText(raw.nganhnghe,32);
+  if (sector && !sectors.includes(sector)) return {...base,message:'Dòng '+raw.line+': Ngành nghề "'+sector+'" không hợp lệ. Dùng một trong: '+sectors.join(', ')+'.'};
+  const sizeResult = companySizeFromText(raw.quymodoanhnghiep);
+  if (raw.quymodoanhnghiep && !sizeResult.ok) return {...base,message:'Dòng '+raw.line+': Quy mô doanh nghiệp "'+raw.quymodoanhnghiep+'" không hợp lệ. Dùng Siêu nhỏ, Nhỏ, Vừa hoặc Lớn.'};
+  const branch = cleanOpeningText(raw.khuvuc,4).toUpperCase();
+  if (branch && !allowedBranch(branch)) return {...base,message:'Dòng '+raw.line+': Khu vực "'+raw.khuvuc+'" không hợp lệ. Dùng BAC hoặc NAM.'};
+  const contact = cleanOpeningText(raw.nguoilienhe,120);
+  const phone = cleanOpeningText(raw.dienthoai,32);
+  if (phone && !/^[+\d() .-]{7,32}$/.test(phone)) return {...base,message:'Dòng '+raw.line+': Số điện thoại "'+phone+'" không hợp lệ.'};
+  const email = cleanOpeningText(raw.email,120);
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return {...base,message:'Dòng '+raw.line+': Email "'+email+'" không hợp lệ.'};
+  const address = cleanOpeningText(raw.diachi,250);
+  seenCodes.add(code);
+  const sizeName = c => companySizes.find(item => item.code === c)?.name ?? '(chưa có)';
+  const changes = [];
+  if (sector && sector !== current.sector) changes.push('Ngành nghề: '+(current.sector||'(chưa có)')+' → '+sector);
+  if (raw.quymodoanhnghiep && sizeResult.value !== (current.company_size ?? null)) changes.push('Quy mô: '+sizeName(current.company_size)+' → '+sizeName(sizeResult.value));
+  if (branch && branch !== current.branch) changes.push('Khu vực: '+branchName(current.branch)+' → '+branchName(branch));
+  if (contact && contact !== current.contact) changes.push('Người liên hệ: '+(current.contact||'(chưa có)')+' → '+contact);
+  if (phone && phone !== current.phone) changes.push('Điện thoại: '+(current.phone||'(chưa có)')+' → '+phone);
+  if (email && email !== current.email) changes.push('Email: '+(current.email||'(chưa có)')+' → '+email);
+  if (address && address !== current.address) changes.push('Địa chỉ: '+(current.address||'(chưa có)')+' → '+address);
+  return {line:raw.line,code,status:'valid',message:changes.length?changes.join('; '):'Không có thay đổi.',
+    sector:sector||null,companySize:raw.quymodoanhnghiep?sizeResult.value:undefined,branch:branch||null,
+    contact:contact||null,phone:phone||null,email:email||null,address:address||null,hasChanges:changes.length>0};
+}
+async function previewCustomerB2BImport(db,account,directory,csv) {
+  requireRole(account,'manager','sales');
+  const rawRows = parseAliasedSheet(csv,customerB2BImportKeys,['makhachhang'],new Map(),500);
+  const seen = new Set();
+  const rows = rawRows.map(raw => classifyCustomerB2BImportRow(account,directory.customerMap,seen,raw));
+  return {...importRowSummary(rows),rows};
+}
+async function commitCustomerB2BImport(db,account,directory,filename,csv) {
+  const preview = await previewCustomerB2BImport(db,account,directory,csv);
+  if (preview.needsFix) throw new HttpError(422,'Tệp có dữ liệu cần sửa. Hãy sửa lỗi và kiểm tra lại.',failedImportDetails(preview));
+  let updated = 0;
+  for (const row of preview.rows) {
+    if (!row.hasChanges) continue;
+    const current = directory.customerMap.get(row.code);
+    try {
+      await updateCustomer(db,account,directory,{
+        code:row.code,name:current.name,
+        sector:row.sector ?? current.sector,
+        branch:row.branch ?? current.branch,
+        phone:row.phone ?? current.phone,
+        email:row.email ?? current.email,
+        company_size:row.companySize !== undefined ? row.companySize : (current.company_size ?? null),
+        contact:row.contact ?? current.contact,
+        address:row.address ?? current.address,
+        revision:current.revision
+      },false);
+      updated++;
+    } catch (error) {
+      if (error instanceof HttpError) throw new HttpError(error.status,'Khách hàng '+row.code+': '+error.message,error.details);
+      throw error;
+    }
+  }
+  await db.batch([auditRow(db,account.username,'Cập nhật thuộc tính B2B khách hàng từ Excel',filename,updated+'/'+preview.total+' dòng')]);
+  return preview;
+}
+
 function classifyReceiptImportRow(directory,existingCodes,existingSupplierCodes,seenCodes,header,lines) {
   const code = String(header.receiptcode ?? '').trim().toUpperCase();
   const base = {line:header.line,code,status:'invalid',message:''};
@@ -2082,4 +2175,351 @@ async function saveRfmConfig(db,account,data) {
   const config = {method,riskDays,lostDays,percentiles:thresholds('percentiles',1,99),
     recency:thresholds('recency',1,3650),frequency:thresholds('frequency',1,10000),monetary:thresholds('monetary',0,1e14)};
   return saveRecord(db,'analytics_settings',{id:'rfm',value:JSON.stringify(config)},previous.revision,account.username,'Cập nhật quy tắc RFM',method);
+}
+
+function branchName(code) { return branches.find(item => item.code === code)?.name ?? code; }
+function companySizeName(code) { return companySizes.find(item => item.code === code)?.name ?? code; }
+function average(values) {
+  const valid = values.filter(value => value !== null && value !== undefined);
+  return valid.length ? valid.reduce((a,b) => a+b,0) / valid.length : null;
+}
+function dominant(values) {
+  const counts = new Map();
+  for (const raw of values) {
+    const key = raw ?? null;
+    counts.set(key,(counts.get(key) ?? 0) + 1);
+  }
+  let best = null, bestCount = -1;
+  for (const [key,count] of counts) if (count > bestCount) { bestCount = count; best = key; }
+  return { value:best, count:Math.max(bestCount,0), share: values.length ? Math.max(bestCount,0) / values.length : 0 };
+}
+const clusterDemoModes = ['real','demo','all'];
+function clusterAttributeFlags(data) {
+  const attrs = { rfm:!!data.rfm, industry:!!data.industry, region:!!data.region, companySize:!!data.companySize, productGroup:!!data.productGroup };
+  if (!Object.values(attrs).some(Boolean)) throw new HttpError(422,'Cần chọn ít nhất một nhóm thuộc tính (RFM hoặc B2B) để phân cụm.');
+  attrs.demoMode = clusterDemoModes.includes(data.demoMode) ? data.demoMode : 'real';
+  return attrs;
+}
+
+// Xây dựng tập dữ liệu đầu vào cho K-Means: tái dùng calculateRfm (không sửa) để lấy R/F/M thô,
+// cộng thêm các thuộc tính B2B thật đang có trong customer_directory/product_directory.
+async function buildClusterDataset(db,account,directory,period,attrs,config) {
+  const rows = (await allSales(db,account,directory.customerMap,{demoMode:attrs.demoMode}))
+    .filter(row => (!period.branch || row.branch === period.branch) && includesProduct(row,period.product,directory.productMap));
+  const validRows = rows.filter(row => validSale(row) && row.date <= period.asOf);
+  const rfmByCode = new Map(calculateRfm(rows,period,config).map(item => [item.code,item]));
+
+  const revenueByCustomerGroup = new Map();
+  for (const row of validRows) {
+    const groupCode = directory.productMap.get(row.sku)?.group_code ?? null;
+    if (!groupCode) continue;
+    if (!revenueByCustomerGroup.has(row.customer)) revenueByCustomerGroup.set(row.customer,new Map());
+    const groupTotals = revenueByCustomerGroup.get(row.customer);
+    groupTotals.set(groupCode,(groupTotals.get(groupCode) ?? 0) + rowValue(row));
+  }
+  const dominantGroupName = new Map();
+  for (const [code,groupTotals] of revenueByCustomerGroup) {
+    let best = null, bestValue = -Infinity;
+    for (const [groupCode,value] of groupTotals) if (value > bestValue) { bestValue = value; best = groupCode; }
+    if (best) dominantGroupName.set(code,directory.groupMap.get(best)?.name ?? null);
+  }
+
+  const customers = [...directory.customerMap.values()]
+    .filter(customer => canSeeCustomer(account,customer))
+    .filter(customer => attrs.demoMode === 'all' || (attrs.demoMode === 'demo' ? !!customer.demo_batch : !customer.demo_batch));
+  const included = [];
+  let excludedCount = 0;
+  for (const customer of customers) {
+    if (attrs.rfm && !rfmByCode.has(customer.code)) { excludedCount++; continue; }
+    included.push(customer);
+  }
+  if (!included.length) throw new HttpError(422,'Không có khách hàng nào đủ dữ liệu để phân cụm với lựa chọn hiện tại.');
+
+  const parts = [];
+  if (attrs.rfm) {
+    parts.push({ name:'Recency', values:included.map(c => rfmByCode.get(c.code).r), block:numericBlock(included.map(c => rfmByCode.get(c.code).r)) });
+    parts.push({ name:'Frequency', values:included.map(c => rfmByCode.get(c.code).f), block:numericBlock(included.map(c => rfmByCode.get(c.code).f)) });
+    parts.push({ name:'Monetary', values:included.map(c => rfmByCode.get(c.code).m), block:numericBlock(included.map(c => rfmByCode.get(c.code).m)) });
+  }
+  if (attrs.industry) {
+    const values = included.map(c => c.sector);
+    parts.push({ name:'Industry', values, block:categoricalBlock(values,sectors) });
+  }
+  if (attrs.region) {
+    const values = included.map(c => c.branch);
+    parts.push({ name:'Region', values, block:categoricalBlock(values,branches.map(b => b.code)) });
+  }
+  if (attrs.companySize) {
+    const values = included.map(c => c.company_size ?? null);
+    parts.push({ name:'CompanySize', values, block:categoricalBlock(values,companySizes.map(s => s.code)) });
+  }
+  if (attrs.productGroup) {
+    const values = included.map(c => dominantGroupName.get(c.code) ?? null);
+    parts.push({ name:'ProductGroup', values, block:categoricalBlock(values,[...directory.groupMap.values()].map(g => g.name)) });
+  }
+
+  const points = included.map((customer,i) => parts.flatMap(part => part.block.encode(part.values[i])));
+  const featureLabels = parts.flatMap(part => part.block.kind === 'numeric' ? [part.name] : part.block.categories.map(cat => part.name + ':' + cat));
+  const preprocessing = {
+    numeric: parts.filter(p => p.block.kind === 'numeric').map(p => ({ name:p.name, mean:p.block.mean, std:p.block.std })),
+    categorical: parts.filter(p => p.block.kind === 'categorical').map(p => ({
+      name:p.name, categories:p.block.categories, scale:p.block.scale,
+      missing:p.values.filter(v => v === null || v === undefined || v === '').length, total:p.values.length
+    })),
+    sourceCounts: { real: included.filter(c => !c.demo_batch).length, demo: included.filter(c => !!c.demo_batch).length }
+  };
+  return { points, included, featureLabels, preprocessing, excludedCount, includedCount:included.length, rfmByCode, dominantGroupName };
+}
+
+async function scanClusters(db,account,directory,data) {
+  requireRole(account,'manager','sales');
+  if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
+  const period = rfmPeriod(data,directory);
+  const attrs = clusterAttributeFlags(data);
+  const config = await getConfig(db);
+  const dataset = await buildClusterDataset(db,account,directory,period,attrs,config);
+  const seed = asInteger(data.seed ?? 1,1,2**31-1);
+  const requested = Array.isArray(data.ks) && data.ks.length ? data.ks.map(k => asInteger(k,1,dataset.includedCount)) : null;
+  const ks = [...new Set(requested ?? Array.from({ length:Math.max(0,Math.min(7,dataset.includedCount-1)) },(_,i) => i+2))].sort((a,b) => a-b);
+  const scan = elbowScan(dataset.points,ks,{ seed });
+  return { includedCount:dataset.includedCount, excludedCount:dataset.excludedCount, scan };
+}
+
+async function saveClusterRun(db,account,directory,data) {
+  requireRole(account,'manager');
+  const period = rfmPeriod(data,directory);
+  const attrs = clusterAttributeFlags(data);
+  const config = await getConfig(db);
+  const dataset = await buildClusterDataset(db,account,directory,period,attrs,config);
+  const k = asInteger(data.k,1,dataset.includedCount);
+  const seed = asInteger(data.seed ?? 1,1,2**31-1);
+  const nInit = asInteger(data.nInit ?? 10,1,100);
+  const maxIter = asInteger(data.maxIter ?? 300,10,2000);
+  const result = kmeans(dataset.points,k,{ seed, nInit, maxIter });
+  const silhouette = silhouetteScore(dataset.points,result.labels);
+
+  const id = crypto.randomUUID();
+  const excludedReasons = JSON.stringify(dataset.excludedCount ? { noTransaction:dataset.excludedCount } : {});
+  const statements = [db.prepare('INSERT INTO cluster_runs VALUES (' + '?,'.repeat(18) + '?)')
+    .bind(id,period.start,period.end,period.asOf,k,seed,nInit,maxIter,
+      JSON.stringify(attrs),JSON.stringify(dataset.preprocessing),result.inertia,silhouette,
+      result.iterations,result.converged ? 1 : 0,dataset.includedCount,dataset.excludedCount,excludedReasons,
+      account.username,nowIso())];
+
+  const resultsPayload = dataset.included.map((customer,i) => {
+    const rfm = dataset.rfmByCode.get(customer.code);
+    return {
+      id, customer:customer.code, cluster:result.labels[i],
+      r: rfm ? rfm.r : null, f: rfm ? rfm.f : 0, m: rfm ? rfm.m : 0,
+      sector:customer.sector, branch:customer.branch, company_size:customer.company_size ?? null,
+      product_group: dataset.dominantGroupName.get(customer.code) ?? null,
+      distance: Math.sqrt(distanceSq(dataset.points[i],result.centroids[result.labels[i]]))
+    };
+  });
+  appendInsert(db,statements,`INSERT INTO cluster_results SELECT value->>'$.id',value->>'$.customer',value->>'$.cluster',
+    value->>'$.r',value->>'$.f',value->>'$.m',value->>'$.sector',value->>'$.branch',value->>'$.company_size',
+    value->>'$.product_group',value->>'$.distance' FROM json_each(?)`,resultsPayload);
+
+  const centroidPayload = result.centroids.flatMap((centroid,cluster) => centroid.map((v,i) => ({ id, cluster, feature:dataset.featureLabels[i], v })));
+  appendInsert(db,statements,`INSERT INTO cluster_centroids SELECT value->>'$.id',value->>'$.cluster',value->>'$.feature',value->>'$.v' FROM json_each(?)`,centroidPayload);
+
+  statements.push(auditRow(db,account.username,'Chạy phân cụm K-Means',id,dataset.includedCount + ' khách hàng, K=' + k));
+  await db.batch(statements);
+  return id;
+}
+
+function explainCluster(members,totalMonetary,cluster) {
+  const size = members.length;
+  const revenue = members.reduce((sum,row) => sum + row.m,0);
+  const revenueShare = totalMonetary ? revenue / totalMonetary : 0;
+  const avgR = average(members.map(row => row.r));
+  const avgF = average(members.map(row => row.f));
+  const avgM = average(members.map(row => row.m));
+  const industry = dominant(members.map(row => row.sector));
+  const region = dominant(members.map(row => row.branch));
+  const companySize = dominant(members.map(row => row.company_size));
+  const productGroup = dominant(members.map(row => row.product_group));
+  const sentences = [
+    'Cụm ' + cluster + ' gồm ' + size + ' khách hàng, đóng góp ' + (Math.round(revenueShare*10000)/100) + '% tổng doanh thu trong kỳ (' + Math.round(revenue).toLocaleString('vi-VN') + 'đ).',
+    'Chỉ số trung bình: Recency ' + (avgR != null ? Math.round(avgR) + ' ngày' : 'không có dữ liệu') +
+      ', Frequency ' + (avgF != null ? avgF.toFixed(1) + ' đơn' : 'không có dữ liệu') +
+      ', Monetary ' + (avgM != null ? Math.round(avgM).toLocaleString('vi-VN') + 'đ' : 'không có dữ liệu') + '.',
+    industry.value ? 'Ngành chủ yếu: ' + industry.value + ' (' + Math.round(industry.share*100) + '% khách trong cụm).' : '',
+    region.value ? 'Khu vực chủ yếu: ' + branchName(region.value) + ' (' + Math.round(region.share*100) + '%).' : '',
+    companySize.value ? 'Quy mô doanh nghiệp chủ yếu: ' + companySizeName(companySize.value) + ' (' + Math.round(companySize.share*100) + '% có dữ liệu; phần còn lại chưa cập nhật).' : '',
+    productGroup.value ? 'Nhóm sản phẩm nổi bật: ' + productGroup.value + ' (' + Math.round(productGroup.share*100) + '%).' : ''
+  ].filter(Boolean);
+  if (avgR != null && avgR > 90 && avgM != null && avgM > 0) sentences.push('Gợi ý: khách đã lâu không mua lại nhưng từng có doanh thu — nên ưu tiên liên hệ chăm sóc lại.');
+  else if (avgF != null && avgF >= 5) sentences.push('Gợi ý: nhóm khách mua hàng thường xuyên — phù hợp chính sách ưu đãi khách hàng thân thiết.');
+  return { cluster, size, revenue, revenueShare, avgR, avgF, avgM, industry, region, companySize, productGroup, explanation:sentences.join(' ') };
+}
+
+async function readClusterRun(db,account,directory,id) {
+  requireRole(account,'manager','sales');
+  if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
+  const run = await db.prepare('SELECT * FROM cluster_runs WHERE id=?').bind(id).first();
+  if (!run) throw new HttpError(404,'Không tìm thấy lần phân cụm.');
+  const allRows = await dbRows(db,'SELECT customer AS code,cluster,r,f,m,sector,branch,company_size,product_group,distance FROM cluster_results WHERE run_id=? ORDER BY cluster,m DESC',id);
+  const totalMonetary = allRows.reduce((sum,row) => sum + row.m,0);
+  const clusters = Array.from({ length:run.k },(_,cluster) => explainCluster(allRows.filter(row => row.cluster === cluster),totalMonetary,cluster));
+  const labelRows = await dbRows(db,'SELECT cluster,name,description,updated FROM cluster_labels WHERE run_id=?',id);
+  const labelByCluster = new Map(labelRows.map(item => [item.cluster,item]));
+  for (const summary of clusters) {
+    const label = labelByCluster.get(summary.cluster);
+    summary.name = label?.name ?? '';
+    summary.description = label?.description ?? '';
+  }
+  const results = allRows.filter(row => canSeeCustomer(account,directory.customerMap.get(row.code)))
+    .map(row => ({ ...row, owner:directory.customerMap.get(row.code)?.owner ?? null, name:directory.customerMap.get(row.code)?.name ?? row.code }));
+  return {
+    run:{ ...run, attributes:JSON.parse(run.attributes), preprocessing:JSON.parse(run.preprocessing), excluded_reasons:JSON.parse(run.excluded_reasons) },
+    clusters, results
+  };
+}
+
+async function compareClusterRuns(db,account,directory,idA,idB) {
+  requireRole(account,'manager','sales');
+  if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
+  if (!idA || !idB) throw new HttpError(422,'Cần chọn hai lần phân cụm để so sánh.');
+  const [rowsA,rowsB] = await Promise.all([
+    dbRows(db,'SELECT customer AS code,cluster FROM cluster_results WHERE run_id=?',idA),
+    dbRows(db,'SELECT customer AS code,cluster FROM cluster_results WHERE run_id=?',idB)
+  ]);
+  if (!rowsA.length || !rowsB.length) throw new HttpError(404,'Không tìm thấy một trong hai lần phân cụm.');
+  const byCodeB = new Map(rowsB.map(row => [row.code,row.cluster]));
+  const moved = rowsA
+    .filter(row => canSeeCustomer(account,directory.customerMap.get(row.code)))
+    .filter(row => byCodeB.has(row.code) && byCodeB.get(row.code) !== row.cluster)
+    .map(row => ({ code:row.code, name:directory.customerMap.get(row.code)?.name ?? row.code, from:row.cluster, to:byCodeB.get(row.code) }));
+  return { runA:idA, runB:idB, movedCount:moved.length, moved };
+}
+
+async function saveClusterLabel(db,account,data) {
+  requireRole(account,'manager');
+  const runId = asText(data.run_id,40);
+  const cluster = asInteger(data.cluster,0,999);
+  const run = await db.prepare('SELECT id FROM cluster_runs WHERE id=?').bind(runId).first();
+  if (!run) throw new HttpError(404,'Không tìm thấy lần phân cụm.');
+  const name = asText(data.name,80);
+  const description = asText(data.description,500);
+  const statement = db.prepare(`INSERT INTO cluster_labels(run_id,cluster,name,description,actor,updated) VALUES (?,?,?,?,?,?)
+    ON CONFLICT(run_id,cluster) DO UPDATE SET name=excluded.name,description=excluded.description,actor=excluded.actor,updated=excluded.updated`)
+    .bind(runId,cluster,name,description,account.username,nowIso());
+  await db.batch([statement, auditRow(db,account.username,'Đổi tên cụm K-Means',runId + ':' + cluster,name)]);
+}
+
+// Khách hàng demo cho K-Means: 6 "archetype" khác nhau về ngành/quy mô/khu vực/hành vi RFM/nhóm sản phẩm ưa thích
+// để tạo ra các cụm thật sự phân biệt được, không phải dữ liệu đồng nhất hoặc ngẫu nhiên vô nghĩa.
+const clusterDemoArchetypes = [
+  { sector:'Sản xuất', companySize:'large', branchChance:0.85, skus:['MTR-220','MTR-370','MTR-150'],
+    orders:[8,15], lines:[1,2], qty:[2,6], recency:[10,30], span:[150,300] },
+  { sector:'Thương mại', companySize:'medium', branchChance:0.15, skus:['GBX-050','GBX-063','GBX-090'],
+    orders:[4,8], lines:[1,2], qty:[2,5], recency:[30,90], span:[120,260] },
+  { sector:'Dịch vụ kỹ thuật', companySize:'small', branchChance:0.5, skus:['INV-075','INV-220'],
+    orders:[1,3], lines:[1,1], qty:[1,3], recency:[5,15], span:[10,60] },
+  { sector:'Chế tạo máy', companySize:'medium', branchChance:0.2, skus:['MTR-075','MTR-150','GBX-063'],
+    orders:[5,9], lines:[1,2], qty:[1,4], recency:[180,300], span:[150,250] },
+  { sector:'Khác', companySize:'micro', branchChance:0.5, skus:['SPR-040','CHN-080','BRG-001'],
+    orders:[1,2], lines:[1,1], qty:[1,2], recency:[20,340], span:[20,200] },
+  { sector:'Sản xuất', companySize:'large', branchChance:0.9, skus:['INV-550','INV-220','MTR-370'],
+    orders:[2,4], lines:[1,2], qty:[3,8], recency:[15,45], span:[100,220] }
+];
+const clusterDemoNamePrefixes = ['Cơ khí','Thiết bị','Chế tạo máy','Tự động hóa','Cơ điện','Sản xuất','Kỹ thuật','Công nghiệp','Thương mại'];
+const clusterDemoNameSuffixes = ['Phương Đông','Hồng Phúc','Đại Dương','Thành Công','Việt Phát','An Khánh','Tiến Đạt','Hòa Bình',
+  'Minh Phát','Trường Giang','Phú Cường','Thịnh Vượng','Đông Thành','Nam Việt','Bắc Sơn','Gia Phát','Hưng Thịnh','Kim Sơn','Long Thành','Đức Minh'];
+function demoRandInt(rng,[min,max]) { return min + Math.floor(rng() * (max - min + 1)); }
+function demoCustomerName(rng,index) {
+  const prefix = clusterDemoNamePrefixes[Math.floor(rng()*clusterDemoNamePrefixes.length)];
+  const suffix = clusterDemoNameSuffixes[Math.floor(rng()*clusterDemoNameSuffixes.length)];
+  return '(DEMO) ' + prefix + ' ' + suffix + ' ' + String(index).padStart(3,'0');
+}
+async function generateClusterDemo(db,account,directory,data) {
+  requireRole(account,'manager');
+  const activeBatch = await db.prepare('SELECT id FROM cluster_demo_batches ORDER BY created_at DESC LIMIT 1').first();
+  if (activeBatch) throw new HttpError(422,'Đã có dữ liệu demo khách hàng cho K-Means. Hãy xóa dữ liệu demo hiện tại trước khi tạo mới.');
+  const perArchetype = asInteger(data?.perArchetype ?? 20,5,40);
+  const seed = asInteger(data?.seed ?? 20261207,1,2**31-1);
+  const rng = mulberry32(seed);
+  const batchId = crypto.randomUUID();
+  const today = nowIso().slice(0,10);
+  const todayMs = Date.parse(today);
+  const skuPrice = new Map([...directory.productMap.values()].map(product => [product.code,product.price ?? 1000000]));
+  let customerSeq = 0, orderSeq = 0;
+  const customerRows = [], orderRows = [], lineRows = [];
+  const skuUsed = new Set();
+  for (const archetype of clusterDemoArchetypes) {
+    for (let i = 0; i < perArchetype; i++) {
+      customerSeq++;
+      const code = 'KHDEMO-' + String(customerSeq).padStart(4,'0');
+      const branch = rng() < archetype.branchChance ? 'BAC' : 'NAM';
+      const owner = customerSeq % 2 === 0 ? 'minh' : 'lan';
+      const name = demoCustomerName(rng,customerSeq);
+      const address = (1+Math.floor(rng()*200)) + ' Đường Công Nghiệp, ' + (branch === 'BAC' ? 'Hà Nội' : 'TP. Hồ Chí Minh');
+      customerRows.push({
+        code,name,owner,sector:archetype.sector,contact:'Đại diện kinh doanh',
+        phone:'09' + String(10000000 + Math.floor(rng()*89999999)),email:'kh' + customerSeq + '@demo.vn',
+        address,branch,company_size:archetype.companySize,revision:crypto.randomUUID(),demo_batch:batchId
+      });
+      const orderCount = demoRandInt(rng,archetype.orders);
+      const mostRecentAgo = demoRandInt(rng,archetype.recency);
+      const span = demoRandInt(rng,archetype.span);
+      for (let o = 0; o < orderCount; o++) {
+        orderSeq++;
+        const orderCode = 'CLDEMO-' + String(orderSeq).padStart(5,'0');
+        const agoDays = o === 0 ? mostRecentAgo : mostRecentAgo + Math.round((o/Math.max(1,orderCount-1)) * span);
+        const saleDate = new Date(todayMs - agoDays*86400000).toISOString().slice(0,10);
+        const lineCount = Math.min(archetype.skus.length,demoRandInt(rng,archetype.lines));
+        const pickedSkus = [...archetype.skus].sort(() => rng()-0.5).slice(0,lineCount);
+        for (const sku of pickedSkus) {
+          skuUsed.add(sku);
+          const qty = demoRandInt(rng,archetype.qty);
+          const unitPrice = Math.round(skuPrice.get(sku) * (0.9 + rng()*0.2) / 1000) * 1000;
+          lineRows.push({order_code:orderCode,line_code:sku,sku,quantity:qty,unit_price:unitPrice});
+        }
+        orderRows.push({code:orderCode,sale_date:saleDate,customer:code,batch:batchId,branch,status:'completed',
+          sales_rep:owner,delivery_address:address,demo_batch:batchId});
+      }
+    }
+  }
+  const statements = [
+    db.prepare('INSERT INTO batches(id,filename,created_at,lines,orders,operator) VALUES (?,?,?,?,?,?)')
+      .bind(batchId,'(DEMO) Dữ liệu mô phỏng K-Means',nowIso(),lineRows.length,orderRows.length,account.username),
+    db.prepare('INSERT INTO cluster_demo_batches(id,created_by,created_at,note,customer_count,order_count) VALUES (?,?,?,?,?,?)')
+      .bind(batchId,account.username,nowIso(),asText(data?.note ?? '',250),customerRows.length,orderRows.length)
+  ];
+  for (const sku of skuUsed) statements.push(ensureLegacyProduct(db,sku,directory.productMap.get(sku)));
+  appendInsert(db,statements,`INSERT INTO customers (code,name,owner)
+    SELECT value->>'$.code',value->>'$.name',value->>'$.owner' FROM json_each(?) WHERE 1
+    ON CONFLICT(code) DO NOTHING`,customerRows);
+  appendInsert(db,statements,`INSERT INTO customer_directory (code,name,owner,sector,contact,phone,email,address,branch,company_size,revision,demo_batch)
+    SELECT value->>'$.code',value->>'$.name',value->>'$.owner',value->>'$.sector',value->>'$.contact',value->>'$.phone',
+    value->>'$.email',value->>'$.address',value->>'$.branch',value->>'$.company_size',value->>'$.revision',value->>'$.demo_batch' FROM json_each(?)`,customerRows);
+  appendInsert(db,statements,`INSERT INTO orders (code,sale_date,customer,batch,branch,status,sales_rep,delivery_address,demo_batch)
+    SELECT value->>'$.code',value->>'$.sale_date',value->>'$.customer',value->>'$.batch',value->>'$.branch',value->>'$.status',
+    value->>'$.sales_rep',value->>'$.delivery_address',value->>'$.demo_batch' FROM json_each(?)`,orderRows);
+  appendInsert(db,statements,`INSERT INTO sales_lines (order_code,line_code,sku,quantity,unit_price)
+    SELECT value->>'$.order_code',value->>'$.line_code',value->>'$.sku',value->>'$.quantity',value->>'$.unit_price' FROM json_each(?)`,lineRows);
+  statements.push(auditRow(db,account.username,'Tạo dữ liệu demo khách hàng K-Means',batchId,
+    customerRows.length + ' khách hàng, ' + orderRows.length + ' đơn hàng'));
+  await db.batch(statements);
+  return { batchId, customerCount:customerRows.length, orderCount:orderRows.length, lineCount:lineRows.length };
+}
+
+async function clearClusterDemo(db,account,data) {
+  requireRole(account,'manager');
+  const batch = data?.batchId ? await db.prepare('SELECT id FROM cluster_demo_batches WHERE id=?').bind(data.batchId).first()
+    : await db.prepare('SELECT id FROM cluster_demo_batches ORDER BY created_at DESC LIMIT 1').first();
+  if (!batch) throw new HttpError(404,'Không có dữ liệu demo để xóa.');
+  const batchId = batch.id;
+  const codes = await dbRows(db,'SELECT code FROM customer_directory WHERE demo_batch=?',batchId);
+  const statements = [
+    db.prepare('DELETE FROM sales_lines WHERE order_code IN (SELECT code FROM orders WHERE demo_batch=?)').bind(batchId),
+    db.prepare('DELETE FROM orders WHERE demo_batch=?').bind(batchId),
+    db.prepare('DELETE FROM customer_directory WHERE demo_batch=?').bind(batchId)
+  ];
+  if (codes.length) appendInsert(db,statements,`DELETE FROM customers WHERE code IN (SELECT value->>'$.code' FROM json_each(?))`,codes);
+  statements.push(db.prepare('DELETE FROM batches WHERE id=?').bind(batchId));
+  statements.push(db.prepare('DELETE FROM cluster_demo_batches WHERE id=?').bind(batchId));
+  statements.push(auditRow(db,account.username,'Xóa dữ liệu demo khách hàng K-Means',batchId,codes.length+' khách hàng'));
+  await db.batch(statements);
 }

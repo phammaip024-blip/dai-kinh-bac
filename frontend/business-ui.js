@@ -17,7 +17,7 @@ const uiSections=[
   ['products','Sản phẩm và bảng giá','box',['products','productLines','groups','prices']],
   ['sales','Bán hàng và dữ liệu','orders',['requests','quotes','salesOrders','orders','import','finance']],
   ['warehouse','Quản lý kho','box',['warehouseDirectory','warehouseDashboard','warehouseReceipts','warehouseIssues','warehouseStock','warehouseImport','warehouseStocktaking','warehouseAlerts','warehouseReports','suppliers']],
-  ['insights','Phân khúc và báo cáo','repeat',['rfm','reports']],
+  ['insights','Phân khúc và báo cáo','repeat',['rfm','clusters','reports']],
   ['admin','Quản trị hệ thống','shield',['accounts','config','audit']]
 ];
 const byId=(arr,key,value)=>arr.find(item=>item[key]===value);
@@ -55,7 +55,7 @@ function defaultPage(profile) {
 }
 function pageAllowed(page,profile) {
   if (!profile) return false;
-  if (['overview','analytics','behavior','productAnalytics','customerAnalytics','churnRisk','rfm','reports'].includes(page)) return profile.canAnalyze;
+  if (['overview','analytics','behavior','productAnalytics','customerAnalytics','churnRisk','rfm','clusters','reports'].includes(page)) return profile.canAnalyze;
   if (page==='customers') return profile.canCustomers;
   if (page==='assignment') return profile.role==='manager';
   if (['products','productLines','groups','prices'].includes(page)) return profile.canProducts;
@@ -294,7 +294,8 @@ function renderCustomers(assign=false) {
         cell(item.code),td(linkButton(item.name,'customer-detail',item.code)),cell(item.sector),cell(branchName(item.branch)),
         cell(ownerLabel(item)),assign?td(statusBadge(item.owner?'Đã phân công':'Chưa phân công',item.owner?'':'warn')):cell(item.phone||'—'),
         actionCell(assign?button('Phân công','assign',item.code):button('Chỉnh sửa','customer-edit',item.code))
-      ]),toolbar,page,12,assign?'':button('Thêm khách hàng','customer-new','',true));
+      ]),toolbar,page,12,assign?'':button('Thêm khách hàng','customer-new','',true)+importToggleButton('customers'))+
+    (!assign&&filters.showImport?importWidget('importCustomersB2B'):'');
 }
 function customerDialog(code,mode) {
   const item=state.customers.get(code);
@@ -308,6 +309,8 @@ function customerDialog(code,mode) {
     const productRows=aggregateBy(customerRows,row=>row.sku).slice(0,8);
     const rfmItem=state.customerRfmLookup?.results?.find(r=>r.code===code)??null;
     const rfmSegment=rfmItem?byId(segments,'id',rfmItem.segment):null;
+    const clusterItem=state.clusterRun?.results?.find(r=>r.code===code)??null;
+    const clusterSummary=clusterItem?state.clusterRun.clusters.find(c=>c.cluster===clusterItem.cluster):null;
     const fields=[['Mã khách hàng',item.code],['Lĩnh vực',item.sector||'Chưa phân loại'],['Chi nhánh',branchName(item.branch)],
       ['Phụ trách',ownerLabel(item)],['Người liên hệ',item.contact],['Điện thoại',item.phone],['Email',item.email],['Địa chỉ',item.address]];
     openDialog(item.name,code,detailFields(fields)+metricStrip([['Đơn hàng hợp lệ',nf.format(counts.orders)],['Doanh số',...compactMoney(counts.revenue)]])+
@@ -317,6 +320,11 @@ function customerDialog(code,mode) {
         ${rfmItem?detailFields([['Phân khúc',rfmSegment.label],['Điểm R · F · M',rfmItem.rScore+' · '+rfmItem.fScore+' · '+rfmItem.mScore],
           ['Khoảng thời gian',dateLabel(state.customerRfmLookup.run.start_date)+' – '+dateLabel(state.customerRfmLookup.run.end_date)],
           ['Ngày đánh giá',dateLabel(state.customerRfmLookup.run.as_of)]]):'<p class="empty">Chưa có kết quả phân khúc.</p>'}</section>`+
+      `<section class="dialog-subsection"><h3>Cụm K-Means</h3>
+        ${clusterItem?detailFields([['Cụm',clusterSummary?.name||('Cụm '+clusterItem.cluster)],
+          ['Khoảng cách tới trọng tâm',one.format(clusterItem.distance)],
+          ['Kỳ phân tích',dateLabel(state.clusterRun.run.start_date)+' – '+dateLabel(state.clusterRun.run.end_date)]]):
+          '<p class="empty">Chưa có dữ liệu phân cụm đang hiển thị. Hãy mở trang Phân cụm K-Means và chạy hoặc chọn một lần phân cụm.</p>'}</section>`+
       `<div class="row-actions">${button('Xem lịch sử mua hàng','customer-orders',code,true)}${button('Chỉnh sửa','customer-edit',code)}</div>`,
       null,undefined,true);
     return;
@@ -326,6 +334,7 @@ function customerDialog(code,mode) {
     formField('code','Mã khách hàng',customer.code,{required:true,readonly:!!item})+formField('name','Tên khách hàng',customer.name,{required:true})+
     formField('sector','Lĩnh vực',customer.sector,{list:state.data.sectors.map(s=>[s,s]),required:true})+
     formField('branch','Chi nhánh',customer.branch,{list:state.data.branches.map(b=>[b.code,b.name]),required:true})+
+    formField('company_size','Quy mô doanh nghiệp',customer.company_size??'',{list:[['','Chưa cập nhật'],...state.data.companySizes.map(s=>[s.code,s.name])]})+
     formField('contact','Người liên hệ',customer.contact??'')+formField('phone','Điện thoại',customer.phone??'',{type:'tel'})+
     formField('email','Email',customer.email??'',{type:'email'})+(!item&&isManager()?formField('owner','Nhân viên phụ trách','',{list:owners}):'')+
     formField('address','Địa chỉ',customer.address??'',{type:'textarea',wide:true});
@@ -726,6 +735,11 @@ const importTypes={
   importSuppliers:{title:'Nhà cung cấp',path:'suppliers/import',codeLabel:'Mã NCC',
     notes:['Cột bắt buộc: SupplierCode, SupplierName.','Cột tùy chọn: TaxCode, Phone, Address, ContactPerson, Status.',
       'Nhà cung cấp đã có mã trong hệ thống sẽ được cập nhật; mã mới sẽ được tạo thêm.']},
+  importCustomersB2B:{title:'Cập nhật thuộc tính B2B khách hàng',path:'customers/b2b-import',codeLabel:'Mã khách hàng',
+    notes:['Cột bắt buộc: MaKhachHang (khách hàng phải đã có trong hệ thống — không tạo khách hàng mới qua đây).',
+      'Cột tùy chọn: NganhNghe, QuyMoDoanhNghiep (Siêu nhỏ/Nhỏ/Vừa/Lớn), KhuVuc (BAC/NAM), NguoiLienHe, DienThoai, Email, DiaChi.',
+      'Để trống một ô = giữ nguyên giá trị hiện tại, không xóa dữ liệu đã có.',
+      'Bảng xem trước hiển thị đúng các thay đổi sẽ áp dụng cho từng khách hàng trước khi xác nhận import.']},
   importReceipts:{title:'Phiếu nhập kho',path:'warehouse/receipts/import',codeLabel:'Mã phiếu nhập',binary:true,
     notes:['Tệp Excel cần đúng 2 trang tính: Receipt_Header và Receipt_Detail.','SKU, mã kho và mã nhà cung cấp phải đã có trong hệ thống và đang hoạt động.',
       'Chỉ phiếu có Status "Đã xác nhận" mới cập nhật tồn kho; "Nháp" chỉ lưu phiếu, không đổi tồn kho.','Mã phiếu trong tệp phải chưa tồn tại trong hệ thống.']},
@@ -2048,6 +2062,269 @@ function prepareRfmView() {
   if (!state.data?.profile?.canAnalyze || isManager() || state.rfmRun || state.rfmLoading) return;
   void loadRfm(state.data.periods[0]?.id??'');
 }
+
+const clusterAttrLabels={rfm:'RFM (Recency, Frequency, Monetary)',industry:'Ngành (lĩnh vực)',region:'Khu vực (chi nhánh Bắc/Nam)',companySize:'Quy mô doanh nghiệp',productGroup:'Nhóm sản phẩm nổi bật'};
+function clusterPeriodUi() {
+  return {start:state.clusterStart,end:state.clusterEnd,asOf:state.clusterAsOf,branch:state.clusterBranch};
+}
+async function runClusterScan() {
+  if (state.clusterBusy) return;
+  const period=clusterPeriodUi();
+  if (!period.start||!period.end||!period.asOf||period.start>period.end||period.end>period.asOf) {
+    state.clusterError='Chọn ngày bắt đầu, ngày kết thúc và ngày đánh giá theo đúng thứ tự.';
+    renderMain();
+    return;
+  }
+  state.clusterError='';
+  state.clusterBusy=true;
+  renderMain();
+  try {
+    state.clusterScan=await post('/api/clusters/scan',{...period,...state.clusterAttrs});
+  } catch (issue) {
+    state.clusterError=issue.message;
+    state.clusterScan=null;
+  } finally {
+    state.clusterBusy=false;
+    renderMain();
+  }
+}
+async function runClusterSave() {
+  if (state.clusterBusy||!isManager()) return;
+  const period=clusterPeriodUi();
+  state.clusterError='';
+  state.clusterBusy=true;
+  const profile=state.data.profile.id;
+  renderMain();
+  try {
+    const next=await post('/api/clusters/run',{...period,...state.clusterAttrs,k:state.clusterK});
+    if (state.data.profile.id!==profile) return;
+    installData(next.workspace,false);
+    state.clusterRun={run:next.run,clusters:next.clusters,results:next.results};
+    state.clusterCompareResult=null;
+    notify('Đã lưu kết quả phân cụm K-Means.');
+  } catch (issue) {
+    state.clusterError=issue.message;
+  } finally {
+    state.clusterBusy=false;
+    renderMain();
+  }
+}
+async function loadClusterRun(id) {
+  if (state.clusterBusy) return;
+  state.clusterError='';
+  if (!id) { state.clusterRun=null; renderMain(); return; }
+  state.clusterLoading=true;
+  renderMain();
+  try {
+    const result=await api('/api/clusters/run?id='+encodeURIComponent(id));
+    state.clusterRun=result;
+    state.clusterStart=result.run.start_date;
+    state.clusterEnd=result.run.end_date;
+    state.clusterAsOf=result.run.as_of;
+    state.clusterBranch=result.run.branch??'';
+    state.clusterAttrs={...result.run.attributes};
+    state.clusterK=result.run.k;
+  } catch (issue) {
+    state.clusterError=issue.message;
+  } finally {
+    state.clusterLoading=false;
+    renderMain();
+  }
+}
+async function saveClusterLabelText(runId,clusterIndex,name,description) {
+  await post('/api/clusters/label',{run_id:runId,cluster:clusterIndex,name,description});
+  await loadClusterRun(runId);
+  notify('Đã lưu tên cụm.');
+}
+async function requestClusterCompare(idA,idB) {
+  if (!idA||!idB) return;
+  try {
+    state.clusterCompareResult=await api('/api/clusters/compare?a='+encodeURIComponent(idA)+'&b='+encodeURIComponent(idB));
+  } catch (issue) {
+    notify(issue.message);
+  }
+  renderMain();
+}
+function clusterTools() {
+  const run=state.clusterRun?.run;
+  const periodLabel=item=>dateLabel(item.start_date)+' – '+dateLabel(item.end_date)+' · '+dateLabel(item.as_of)+' · K='+item.k+
+    ' · '+(clusterDemoModeLabels[JSON.parse(item.attributes||'{}').demoMode]??clusterDemoModeLabels.real);
+  const toggle=key=>`<label class="mini-select"><input type="checkbox" data-screen="cluster" data-select="attr-${key}" ${state.clusterAttrs[key]?'checked':''}> ${html(clusterAttrLabels[key])}</label>`;
+  return `<section class="panel run-panel">
+    <div class="panel-head"><div><h2>Cấu hình phân cụm</h2><p>${state.clusterLoading?'Đang tải kết quả…':run?.id?'Đang hiển thị kết quả đã lưu.':'Chưa chạy phân cụm cho lựa chọn hiện tại.'}</p></div>
+      <div class="row-actions">
+        ${button(state.clusterBusy?'Đang xử lý…':'Thử nhiều K (Elbow/Silhouette)','run-cluster-scan')}
+        ${isManager()?button(state.clusterBusy?'Đang xử lý…':'Thực hiện phân cụm','run-cluster','',true):''}
+      </div></div>
+    <div class="table-tools">
+      ${filterDate('cluster','start','Từ ngày',state.clusterStart)}
+      ${filterDate('cluster','end','Đến ngày',state.clusterEnd)}
+      ${filterDate('cluster','asOf','Ngày đánh giá',state.clusterAsOf)}
+      ${inlineFilter('cluster','branch','Chi nhánh',[['','Tất cả'],...state.data.branches.map(b=>[b.code,b.name])],state.clusterBranch)}
+      <label class="mini-select"><span>Số cụm (K)</span><input type="number" min="1" max="20" value="${state.clusterK}" data-screen="cluster" data-select="k"></label>
+      ${inlineFilter('cluster','run','Lịch sử',[['','Chưa chọn'],...state.data.clusterRuns.map(item=>[item.id,periodLabel(item)])],run?.id)}
+    </div>
+    <div class="table-tools">${Object.keys(clusterAttrLabels).map(toggle).join('')}
+      ${inlineFilter('cluster','demoMode','Nguồn dữ liệu',[['real','Chỉ dữ liệu thực tế'],['demo','Chỉ dữ liệu demo'],['all','Kết hợp thực tế và demo']],state.clusterAttrs.demoMode)}
+    </div>
+    ${state.clusterError?`<p class="form-error run-error" role="alert">${html(state.clusterError)}</p>`:''}
+  </section>`;
+}
+function clusterDemoStatusCard() {
+  if (!isManager()) return '';
+  const batch=state.data.clusterDemoBatch;
+  return `<section class="panel report-toolbar"><div>
+      <strong>${batch?'Đang có dữ liệu demo khách hàng cho K-Means':'Chưa có dữ liệu demo khách hàng cho K-Means'}</strong>
+      <p>${batch?'Tạo lúc '+fullTimestamp(batch.created_at)+' bởi '+html(batch.created_by)+' · '+nf.format(batch.customer_count)+' khách hàng, '+nf.format(batch.order_count)+' đơn hàng. Toàn bộ dữ liệu này là mô phỏng (mã khách bắt đầu bằng KHDEMO-), không ảnh hưởng dữ liệu thật và bị loại khỏi phân cụm trừ khi chủ động chọn "Bao gồm dữ liệu demo" ở trên.':
+        'Tạo khoảng 120 khách hàng demo đa dạng ngành/quy mô/khu vực kèm lịch sử mua hàng hợp lý, phục vụ thử K-Means khi dữ liệu khách hàng thật chưa đủ. Có thể xóa sạch bất cứ lúc nào mà không ảnh hưởng dữ liệu thật.'}</p>
+    </div>${batch?button('Xóa dữ liệu demo','cluster-demo-clear','',true):button('Tạo dữ liệu demo khách hàng','cluster-demo-generate','',true)}</section>`;
+}
+function clusterDemoGenerateDialog() {
+  openDialog('Tạo dữ liệu demo khách hàng','Chỉ dùng cho thử nghiệm K-Means',
+    `<p>Hệ thống sẽ tạo khoảng 120 khách hàng demo (mã KHDEMO-xxxx) chia thành nhiều nhóm đặc điểm khác nhau về ngành, quy mô, khu vực, kèm lịch sử đơn hàng hợp lý dùng các SKU đang có. Dữ liệu được đánh dấu demo rõ ràng, không gắn với doanh thu thật và có thể xóa sạch bất cứ lúc nào.</p>`,
+    ()=>save('/api/clusters/demo/generate',{},'Đã tạo dữ liệu demo khách hàng.'),'Tạo dữ liệu demo');
+}
+function clusterDemoClearDialog() {
+  openDialog('Xóa dữ liệu demo khách hàng','Không thể hoàn tác',
+    `<p>Toàn bộ khách hàng, đơn hàng demo (mã KHDEMO-/CLDEMO-) thuộc đợt dữ liệu demo hiện tại sẽ bị xóa. Dữ liệu khách hàng và đơn hàng thật không bị ảnh hưởng.</p>`,
+    ()=>save('/api/clusters/demo/clear',{},'Đã xóa dữ liệu demo khách hàng.'),'Xóa dữ liệu demo');
+}
+function clusterScanPanel() {
+  const scan=state.clusterScan;
+  if (!scan) return '';
+  const rows=scan.scan.map(item=>[cell(item.k),numberCell(Math.round(item.inertia)),cell(item.silhouette==null?'Không tính được':one.format(item.silhouette))]);
+  return `<section class="panel"><div class="panel-head"><div><h2>Chọn số cụm (K) bằng Elbow và Silhouette</h2>
+    <p>${nf.format(scan.includedCount)} khách hàng đủ dữ liệu${scan.excludedCount?', '+nf.format(scan.excludedCount)+' khách hàng bị loại do thiếu giao dịch hợp lệ trong kỳ':''}.
+    Inertia giảm chậm dần (điểm gấp khúc) và Silhouette cao là gợi ý cho K phù hợp — không có K mặc định.</p></div></div>
+    ${gridTable(['K',['Inertia',true],['Silhouette',true]],rows)}</section>`;
+}
+const clusterDemoModeLabels={real:'Chỉ dữ liệu thực tế',demo:'Chỉ dữ liệu demo',all:'Kết hợp thực tế và demo'};
+function clusterDemoModeLabel(run) {
+  const mode=run.attributes?.demoMode??'real';
+  const counts=run.preprocessing?.sourceCounts;
+  return clusterDemoModeLabels[mode]+(mode==='all'&&counts?' ('+nf.format(counts.real)+' thực tế, '+nf.format(counts.demo)+' demo)':'');
+}
+function clusterMetricsPanel() {
+  const run=state.clusterRun?.run;
+  if (!run) return '';
+  return metricStrip([
+    ['Nguồn dữ liệu',clusterDemoModeLabel(run)],
+    ['Khách hàng phân tích',nf.format(run.included_count)],
+    ['Khách hàng bị loại',nf.format(run.excluded_count)],
+    ['Số cụm (K)',nf.format(run.k)],
+    ['Inertia',one.format(run.inertia)],
+    ['Silhouette',run.silhouette==null?'Không tính được':one.format(run.silhouette)],
+    ['Số vòng lặp',nf.format(run.iterations)+(run.converged?' (đã hội tụ)':' (chạm giới hạn)')]
+  ]);
+}
+function clusterAxisOptions() {
+  return [['r','Recency (ngày)',v=>v.r??0,v=>nf.format(v)+' ngày'],['f','Frequency (đơn)',v=>v.f,v=>nf.format(v)+' đơn'],
+    ['m','Monetary (VND)',v=>v.m,v=>showMoney(v)],['distance','Khoảng cách tới trọng tâm',v=>v.distance,v=>one.format(v)]];
+}
+function clusterResultsPanel() {
+  const data=state.clusterRun;
+  if (!data) return '<p class="empty">Chưa có kết quả phân cụm. Hãy chọn kỳ, thuộc tính và bấm "Thực hiện phân cụm".</p>';
+  const {run,clusters,results}=data;
+  const totalRevenue=clusters.reduce((sum,c)=>sum+c.revenue,0);
+  const revenueItems=clusters.map(c=>({key:String(c.cluster),revenue:c.revenue}));
+  const axisOptions=clusterAxisOptions();
+  const axisMap=new Map(axisOptions.map(([id,label,value,format])=>[id,{id,label,value,format}]));
+  const f=screen('clusterResults');
+  const axisX=axisMap.get(f.axisX)??axisMap.get('r');
+  const axisY=axisMap.get(f.axisY)??axisMap.get('m');
+  const industryRows=state.data.sectors.map(sector=>[cell(sector),...clusters.map(c=>numberCell(results.filter(r=>r.cluster===c.cluster&&r.sector===sector).length))]);
+  const regionRows=state.data.branches.map(b=>[cell(b.name),...clusters.map(c=>numberCell(results.filter(r=>r.cluster===c.cluster&&r.branch===b.code).length))]);
+  return `<div class="pair-grid">
+      ${donutChart(clusters,{mode:'sum',valueFor:c=>c.size,groupBy:c=>String(c.cluster),title:'Số lượng khách hàng theo cụm',
+        caption:'Kích thước mỗi cụm K-Means',emptyMessage:'Chưa có cụm.',centerLabel:'Khách hàng',
+        filterKey:'none',colorBy:key=>clusterColor(+key),labelFor:key=>'Cụm '+key,legendLabel:'Các cụm'})}
+      <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo cụm</h2><p>Tổng giá trị M (doanh số hợp lệ trong kỳ) mỗi cụm</p></div></div>
+      ${paintRanking(revenueItems,key=>'Cụm '+key,'revenue','','khách',item=>clusterColor(+item.key))}</section>
+    </div>
+    <div class="pair-grid">
+      ${clusterScatterChart(results,axisX,axisY,run.k)}
+      <section class="panel"><div class="panel-head"><div><h2>Chọn trục biểu đồ phân cụm</h2></div></div>
+        ${inlineFilter('clusterResults','axisX','Trục ngang',axisOptions.map(([id,label])=>[id,label]),f.axisX??'r')}
+        ${inlineFilter('clusterResults','axisY','Trục đứng',axisOptions.map(([id,label])=>[id,label]),f.axisY??'m')}
+        <p class="panel-caption">Biểu đồ dùng đúng dữ liệu R/F/M và khoảng cách tới trọng tâm đã tính — không dùng PCA trong bản này vì hai trục thật đã đủ để quan sát sự phân tách giữa các cụm với RFM và khoảng cách thật.</p>
+      </section>
+    </div>
+    <section class="panel"><h2>Phân bố ngành theo cụm</h2>${gridTable(['Ngành',...clusters.map(c=>'Cụm '+c.cluster)],industryRows)}</section>
+    <section class="panel"><h2>Phân bố khu vực theo cụm</h2>${gridTable(['Khu vực',...clusters.map(c=>'Cụm '+c.cluster)],regionRows)}</section>
+    <section class="panel cluster-profiles"><div class="panel-head"><div><h2>Hồ sơ từng cụm</h2><p>Tổng doanh thu đang xem: ${showMoney(totalRevenue)}</p></div></div>
+      <div class="cluster-card-grid">${clusters.map(c=>`<article class="panel cluster-card">
+        <div class="cluster-card-head"><i class="swatch" style="background:${clusterColor(c.cluster)}"></i>
+          <strong>${html(c.name||('Cụm '+c.cluster))}</strong>${statusBadge(nf.format(c.size)+' khách hàng')}</div>
+        <p>${html(c.description||'')}</p>
+        <p class="cluster-explanation">${html(c.explanation)}</p>
+        <div class="row-actions">${button('Xem danh sách khách hàng','cluster-detail',String(c.cluster))}${isManager()?button('Đặt tên cụm','cluster-rename',String(c.cluster)):''}</div>
+      </article>`).join('')}</div>
+    </section>
+    <section class="panel"><div class="panel-head"><div><h2>So sánh với một lần phân cụm khác</h2><p>Xem khách hàng đổi cụm giữa hai lần chạy</p></div></div>
+      ${inlineFilter('clusterCompare','with','So sánh với',[['','Chọn lần phân cụm'],...state.data.clusterRuns.filter(item=>item.id!==run.id).map(item=>[item.id,dateLabel(item.created)+' · K='+item.k])],screen('clusterCompare').with)}
+      ${button('So sánh','cluster-compare')}
+      ${state.clusterCompareResult?`<p class="panel-caption">${nf.format(state.clusterCompareResult.movedCount)} khách hàng đổi cụm.</p>
+        ${state.clusterCompareResult.moved.length?gridTable(['Mã khách hàng','Tên khách hàng','Cụm cũ','Cụm mới'],
+          state.clusterCompareResult.moved.map(item=>[cell(item.code),cell(item.name),cell('Cụm '+item.from),cell('Cụm '+item.to)])):'<p class="empty">Không có khách hàng nào đổi cụm.</p>'}`:''}
+    </section>
+    <div class="row-actions">${button('Xuất Excel','cluster-export')}</div>`;
+}
+function clusterCrossReferencePanel() {
+  if (!state.clusterRun || !state.customerRfmLookup) return '';
+  const {clusters,results}=state.clusterRun;
+  const rows=segments.map(segment=>[cell(segment.label),...clusters.map(c=>{
+    const codes=new Set(results.filter(r=>r.cluster===c.cluster).map(r=>r.code));
+    const count=state.customerRfmLookup.results.filter(item=>item.segment===segment.id&&codes.has(item.code)).length;
+    return numberCell(count);
+  })]);
+  return `<section class="panel"><div class="panel-head"><div><h2>Đối chiếu Phân khúc RFM với Cụm K-Means</h2>
+    <p>Số khách hàng theo từng phân khúc RFM trong mỗi cụm — giúp thấy khách cùng phân khúc RFM nhưng khác cụm do khác biệt ngành/khu vực/quy mô/nhóm sản phẩm.</p></div></div>
+    ${gridTable(['Phân khúc RFM',...clusters.map(c=>'Cụm '+c.cluster)],rows)}</section>`;
+}
+function renderClusters() {
+  return clusterDemoStatusCard()+clusterTools()+clusterScanPanel()+clusterMetricsPanel()+clusterResultsPanel()+clusterCrossReferencePanel()+
+    `<details class="panel method"><summary>Cách đọc kết quả phân cụm K-Means</summary>
+      <p>K-Means là thuật toán gom nhóm khách hàng có đặc điểm gần nhau (RFM và/hoặc thuộc tính B2B đã chọn) thành K cụm, dựa trên khoảng cách thật giữa các khách hàng sau khi đã chuẩn hóa dữ liệu — không phải quy tắc cố định như RFM.</p>
+      <p>Mỗi lần chạy là một phiên độc lập, lưu đầy đủ tham số (K, thuộc tính, cách chuẩn hóa, seed) để có thể xem lại hoặc so sánh. Đổi tên cụm chỉ thay đổi tên hiển thị, không thay đổi kết quả thuật toán.</p></details>`;
+}
+function clusterDetail(clusterIndexText) {
+  const data=state.clusterRun;
+  if (!data) return;
+  const clusterIndex=+clusterIndexText;
+  const summary=data.clusters.find(c=>c.cluster===clusterIndex);
+  const members=data.results.filter(r=>r.cluster===clusterIndex);
+  openDialog((summary.name||('Cụm '+clusterIndex)),nf.format(summary.size)+' khách hàng · '+percent(summary.revenueShare*100)+' doanh thu',
+    metricStrip([['Khách hàng',nf.format(summary.size)],['Doanh thu',...compactMoney(summary.revenue)],
+      ['Recency TB',summary.avgR==null?'—':nf.format(Math.round(summary.avgR))+' ngày'],['Frequency TB',summary.avgF==null?'—':one.format(summary.avgF)+' đơn'],
+      ['Monetary TB',summary.avgM==null?'—':showMoney(Math.round(summary.avgM))]])+
+    `<p class="cluster-explanation">${html(summary.explanation)}</p>`+
+    gridTable(['Mã khách hàng','Tên khách hàng','Ngành','Khu vực','Quy mô','R','F','M','Phụ trách'],
+      members.map(item=>[cell(item.code),td(linkButton(item.name,'customer-detail',item.code)),cell(item.sector),cell(branchName(item.branch)),
+        cell(item.company_size?byId(state.data.companySizes,'code',item.company_size)?.name??item.company_size:'Chưa cập nhật'),
+        numberCell(item.r??0),numberCell(item.f),moneyCell(item.m),cell(ownerLabel(state.customers.get(item.code)))])),
+    null,undefined,true);
+}
+function clusterRenameDialog(clusterIndexText) {
+  const data=state.clusterRun;
+  if (!data) return;
+  const clusterIndex=+clusterIndexText;
+  const summary=data.clusters.find(c=>c.cluster===clusterIndex);
+  openDialog('Đặt tên cụm '+clusterIndex,summary.explanation,
+    formField('name','Tên cụm',summary.name||'',{required:true,wide:true,placeholder:'Ví dụ: Khách hàng tiềm năng cao'})+
+    formField('description','Mô tả / diễn giải',summary.description||'',{type:'textarea',wide:true}),
+    form=>saveClusterLabelText(data.run.id,clusterIndex,formValue(form,'name'),formValue(form,'description')),'Lưu tên cụm');
+}
+function clusterTableData() {
+  const data=state.clusterRun;
+  if (!data) return [];
+  return [['Mã khách hàng','Tên khách hàng','Cụm','Tên cụm','Ngành','Khu vực','Quy mô','R (ngày)','F (đơn)','M (VND)','Phụ trách'],
+    ...data.results.map(item=>{
+      const summary=data.clusters.find(c=>c.cluster===item.cluster);
+      return [item.code,item.name,item.cluster,summary?.name||'',item.sector,branchName(item.branch),
+        item.company_size?byId(state.data.companySizes,'code',item.company_size)?.name??item.company_size:'Chưa cập nhật',
+        item.r??'',item.f,item.m,ownerLabel(state.customers.get(item.code))];
+    })];
+}
 function riskLevelTone(id) {
   return id==='high'?'':id==='medium'?'warn':'muted';
 }
@@ -2469,7 +2746,7 @@ function visitCustomerOrders(code,fromRfm=false) {
 }
 
 const businessViews={
-  overview:renderOverview,orders:renderOrders,rfm:renderRfm,import:renderImport,
+  overview:renderOverview,orders:renderOrders,rfm:renderRfm,clusters:renderClusters,import:renderImport,
   customers:()=>renderCustomers(),assignment:()=>renderCustomers(true),
   products:()=>renderProducts(),groups:()=>renderProducts('groups'),prices:()=>renderProducts('prices'),productLines:()=>renderProducts('lines'),
   quotes:renderQuotes,requests:renderRequests,salesOrders:renderSalesOrders,finance:renderFinance,accounts:renderAccounts,config:renderConfig,audit:renderAudit,
@@ -2656,6 +2933,11 @@ document.addEventListener('click',event=>{
       const rows=rfmRows().filter(item=>(!state.segment||state.segment===item.segment)&&textMatch(f.term,item.code,customerName(item.code)));
       void exportReport('xlsx',{key:'rfm',table:rfmTableData(rows)}).catch(error=>notify(error.message));
     },
+    'run-cluster-scan':()=>void runClusterScan(),'run-cluster':()=>void runClusterSave(),
+    'cluster-demo-generate':()=>clusterDemoGenerateDialog(),'cluster-demo-clear':()=>clusterDemoClearDialog(),
+    'cluster-detail':()=>clusterDetail(key),'cluster-rename':()=>clusterRenameDialog(key),
+    'cluster-compare':()=>void requestClusterCompare(state.clusterRun?.run?.id,screen('clusterCompare').with),
+    'cluster-export':()=>void exportReport('xlsx',{key:'clusters',table:clusterTableData()}).catch(error=>notify(error.message)),
     'report-export':()=>void exportReport(screen('reports').format??'xlsx',reportData()).catch(error=>notify(error.message))
   };
   actions[business]?.();
@@ -2694,6 +2976,38 @@ main.addEventListener('change',event=>{
         state.rfmRun=null;
         if (selector==='start') state.rfmStart=value;
         else state.rfmEnd=value;
+      }
+    }
+  } else if (key==='cluster') {
+    if (selector==='run') {
+      void loadClusterRun(value);
+      return;
+    }
+    if (selector.startsWith('attr-')) {
+      state.clusterAttrs[selector.slice(5)]=event.target.checked;
+      state.clusterRun=null;
+      state.clusterScan=null;
+    } else if (selector==='k') {
+      state.clusterK=Math.max(1,Math.min(20,Math.round(Number(value))||1));
+      state.clusterRun=null;
+    } else if (selector==='branch') {
+      state.clusterBranch=value;
+      state.clusterRun=null;
+      state.clusterScan=null;
+    } else if (selector==='demoMode') {
+      state.clusterAttrs.demoMode=value;
+      state.clusterRun=null;
+      state.clusterScan=null;
+    } else {
+      const invalid=selector==='start'?value>state.clusterEnd:selector==='end'?(value<state.clusterStart||value>state.clusterAsOf):value<state.clusterEnd;
+      if (!value||invalid) state.clusterError='Chọn ngày bắt đầu, ngày kết thúc và ngày đánh giá theo đúng thứ tự.';
+      else {
+        state.clusterError='';
+        state.clusterRun=null;
+        state.clusterScan=null;
+        if (selector==='start') state.clusterStart=value;
+        else if (selector==='end') state.clusterEnd=value;
+        else state.clusterAsOf=value;
       }
     }
   } else if (key==='reports'&&selector==='period') {

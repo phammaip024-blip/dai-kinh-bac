@@ -84,6 +84,7 @@ const navigation = {
   overview: { title: 'Tổng quan', heading: 'Tổng quan kinh doanh', caption: 'Theo dõi doanh số, đơn hàng và hành vi mua hàng.', icon: 'grid' },
   orders: { title: 'Giao dịch bán hàng', heading: 'Giao dịch bán hàng', caption: 'Tra cứu đơn hàng và các dòng sản phẩm theo phạm vi được cấp.', icon: 'orders' },
   rfm: { title: 'Phân khúc RFM', heading: 'Phân khúc khách hàng RFM', caption: 'Nhận diện khách hàng trung thành, mới và có nguy cơ rời bỏ.', icon: 'users' },
+  clusters: { title: 'Phân cụm K-Means', heading: 'Phân cụm khách hàng K-Means', caption: 'Phân cụm khách hàng thật dựa trên RFM và thuộc tính B2B (ngành, khu vực, quy mô, nhóm sản phẩm).', icon: 'repeat' },
   import: { title: 'Nhập dữ liệu', heading: 'Nhập dữ liệu bán hàng', caption: 'Kiểm tra và lưu tệp bán hàng đã chuẩn hóa vào hệ thống demo.', icon: 'upload' },
   warehouseImport: { title: 'Nhập tồn đầu kỳ từ Excel', heading: 'Nhập tồn đầu kỳ từ Excel', caption: 'Tải file mẫu, kiểm tra và xác nhận import tồn kho ban đầu theo SKU.', icon: 'upload' }
 };
@@ -92,6 +93,7 @@ function groupColor(name) {
   const index = state.data.groups.findIndex(g => g.name === name);
   return palette[(index < 0 ? 0 : index) % palette.length];
 }
+function clusterColor(index) { return palette[index % palette.length]; }
 function sectorColor(name) {
   const index = state.data.sectors.indexOf(name);
   return palette[(index < 0 ? state.data.sectors.length : index) % palette.length];
@@ -150,7 +152,7 @@ function replacePage(page) {
   history.pushState(null,'','#'+state.page);
   render();
   if (state.page==='rfm') { prepareRfmView(); void ensureRfmPeriodsData(); }
-  if (state.page==='customerAnalytics') void ensureCustomerRfmLookup();
+  if (state.page==='customerAnalytics' || state.page==='clusters') void ensureCustomerRfmLookup();
   main.focus({preventScroll:true});
   window.scrollTo(0,0);
 }
@@ -177,6 +179,18 @@ function installData(data, reset) {
     state.orderPage = 1;
     state.rfmPage = 1;
     state.filterError = '';
+    state.clusterStart = shiftDays(data.date,-364);
+    state.clusterEnd = data.date;
+    state.clusterAsOf = data.date;
+    state.clusterBranch = '';
+    state.clusterAttrs = { rfm:true, industry:true, region:true, companySize:false, productGroup:false, demoMode:'real' };
+    state.clusterK = 3;
+    state.clusterRun = null;
+    state.clusterScan = null;
+    state.clusterError = '';
+    state.clusterLoading = false;
+    state.clusterBusy = false;
+    state.clusterCompareResult = null;
   } else if (state.filters.range === 'year') {
     const next = defaultFilters(data.date);
     state.filters.start = next.start;
@@ -781,6 +795,39 @@ function rfmScatterChart(items, colorBy) {
   return `<section class="panel"><div class="panel-head"><div><h2>Tần suất và giá trị mua</h2><p>Mỗi điểm là một khách hàng, tô màu theo phân khúc</p></div></div>
     <div class="trend-wrap">${graph}</div>
     <p class="treemap-readout" id="scatter-readout">Rê chuột hoặc dùng bàn phím để xem tên khách hàng, số đơn và giá trị mua</p>
+    </section>`;
+}
+
+function clusterScatterChart(items, axisX, axisY, clusterCount) {
+  let graph = '<p class="empty">Chưa có dữ liệu.</p>';
+  if (items.length) {
+    const x0 = 57, x1 = 601, y0 = 178, y1 = 15;
+    const xs = items.map(axisX.value), ys = items.map(axisY.value);
+    const maxX = Math.max(1, ...xs), minX = Math.min(0, ...xs);
+    const maxY = Math.max(1, ...ys), minY = Math.min(0, ...ys);
+    const spanX = (maxX - minX) || 1, spanY = (maxY - minY) || 1;
+    const x = v => x0 + (x1 - x0) * (v - minX) / spanX;
+    const y = v => y0 - (y0 - y1) * (v - minY) / spanY;
+    const tickX = [0,.25,.5,.75,1].map(p => minX + spanX*p);
+    const tickY = [0,.25,.5,.75,1].map(p => minY + spanY*p);
+    graph = `<svg class="trend scatter" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ phân cụm khách hàng">
+      ${tickY.map(t => `<path d="M${x0} ${y(t).toFixed(1)}H${x1}" stroke="var(--line)" stroke-dasharray="${t?'4 4':'0'}"/><text x="48" y="${(y(t)+4).toFixed(1)}" text-anchor="end">${axisY.format(t)}</text>`).join('')}
+      ${tickX.map(t => `<text x="${x(t).toFixed(1)}" y="198" text-anchor="middle">${axisX.format(t)}</text>`).join('')}
+      <text x="${(x0+x1)/2}" y="14" text-anchor="middle" font-weight="700">${html(axisY.label)} theo ${html(axisX.label)}</text>
+      ${items.map(item => {
+        const tip = customerName(item.code) + ' · Cụm ' + item.cluster + ' · ' + axisX.label + ' ' + axisX.format(axisX.value(item)) + ' · ' + axisY.label + ' ' + axisY.format(axisY.value(item));
+        return `<g tabindex="0" role="img" data-tip="${html(tip)}" aria-label="${html(tip)}">
+          <title>${html(tip)}</title>
+          <circle cx="${x(axisX.value(item)).toFixed(1)}" cy="${y(axisY.value(item)).toFixed(1)}" r="5" fill="${clusterColor(item.cluster)}" fill-opacity=".8" stroke="white" stroke-width="1"/>
+        </g>`;
+      }).join('')}
+    </svg>`;
+  }
+  const legend = `<div class="legend">${Array.from({length:clusterCount},(_,i)=>`<span class="swatch" style="--c:${clusterColor(i)}"></span> Cụm ${i}`).join(' &nbsp; ')}</div>`;
+  return `<section class="panel"><div class="panel-head"><div><h2>Biểu đồ phân cụm khách hàng</h2><p>Mỗi điểm là một khách hàng, tô màu theo cụm K-Means (số cụm là nhãn phụ để phân biệt khi màu khó nhận ra)</p></div></div>
+    <div class="trend-wrap">${graph}</div>
+    ${legend}
+    <p class="treemap-readout">Rê chuột hoặc dùng bàn phím để xem tên khách hàng, cụm và giá trị trục</p>
     </section>`;
 }
 
@@ -1541,7 +1588,7 @@ async function initialize() {
     syncPage();
     render();
     if (state.page==='rfm') { prepareRfmView(); void ensureRfmPeriodsData(); }
-    if (state.page==='customerAnalytics') void ensureCustomerRfmLookup();
+    if (state.page==='customerAnalytics' || state.page==='clusters') void ensureCustomerRfmLookup();
   } catch (error) {
     main.innerHTML = `<div class="initial" role="alert">${html(error.message)} <button class="btn" type="button" id="try-again">Thử lại</button></div>`;
     document.querySelector('#try-again').addEventListener('click', () => {
