@@ -76,7 +76,7 @@ const navigation = {
   productAnalytics: {title:'Phân tích sản phẩm',heading:'Phân tích sản phẩm',caption:'Theo dõi doanh thu và sản lượng theo nhóm, sản phẩm và mã hàng.',icon:'box'},
   customerAnalytics: {title:'Phân tích khách hàng',heading:'Phân tích khách hàng',caption:'Theo dõi khách hàng mới, khách quay lại, lĩnh vực hoạt động và mức độ mua lặp lại.',icon:'users'},
   churnRisk: {title:'Phân tích khách hàng thông minh',heading:'Phân tích khách hàng thông minh',caption:'Nhận diện khách hàng có nguy cơ rời bỏ và đề xuất chăm sóc theo chu kỳ mua hàng.',icon:'shield'},
-  behavior: {title:'Hành vi mua hàng',heading:'Phân tích hành vi mua hàng',caption:'Theo dõi tần suất, giá trị và mức độ mua lặp lại của khách hàng.',icon:'repeat'},
+  behavior: {title:'Hành vi mua hàng B2B',heading:'PHÂN TÍCH HÀNH VI MUA HÀNG B2B',caption:'Phân tích thói quen, chu kỳ, nhu cầu và đặc điểm mua hàng của khách hàng doanh nghiệp B2B.',icon:'repeat'},
   reports: {title:'Xem và xuất báo cáo',heading:'Xem và xuất báo cáo',caption:'Xem trước và tải dữ liệu theo bộ lọc và phạm vi được cấp.',icon:'download'},
   accounts: {title:'Tài khoản và quyền',heading:'Tài khoản và phân quyền',caption:'Quản lý vai trò, trạng thái và quyền nhập dữ liệu theo tài khoản.',icon:'shield'},
   config: {title:'Cấu hình chấm điểm RFM',heading:'Cấu hình chấm điểm RFM',caption:'Thiết lập ngưỡng chấm điểm và quy tắc theo dõi khách hàng rời bỏ.',icon:'grid'},
@@ -88,7 +88,11 @@ const navigation = {
   import: { title: 'Nhập dữ liệu', heading: 'Nhập dữ liệu bán hàng', caption: 'Kiểm tra và lưu tệp bán hàng đã chuẩn hóa vào hệ thống demo.', icon: 'upload' },
   warehouseImport: { title: 'Nhập tồn đầu kỳ từ Excel', heading: 'Nhập tồn đầu kỳ từ Excel', caption: 'Tải file mẫu, kiểm tra và xác nhận import tồn kho ban đầu theo SKU.', icon: 'upload' }
 };
-const palette = ['var(--brand)', '#b1445c', '#6e537f', '#be792e', '#6679a0'];
+// Bảng màu categorical dùng chung toàn site, đã qua kiểm tra colorblind-safety (skill dataviz
+// validate_palette.js) — giữ #800020 làm màu chủ đạo theo yêu cầu nhận diện thương hiệu (chấp nhận
+// FAIL riêng ở lightness của màu neo này), chỉ nhích chroma/lightness của 2 màu phụ yếu nhất
+// (#6e537f→#6b3fa0, #6679a0→#2f5f99) để các cặp màu còn lại phân biệt được với người mù màu.
+const palette = ['var(--brand)', '#b1445c', '#6b3fa0', '#be792e', '#2f5f99'];
 function groupColor(name) {
   const index = state.data.groups.findIndex(g => g.name === name);
   return palette[(index < 0 ? 0 : index) % palette.length];
@@ -152,13 +156,13 @@ function replacePage(page) {
   history.pushState(null,'','#'+state.page);
   render();
   if (state.page==='rfm') { prepareRfmView(); void ensureRfmPeriodsData(); }
-  if (state.page==='customerAnalytics' || state.page==='clusters') void ensureCustomerRfmLookup();
+  if (state.page==='customerAnalytics' || state.page==='clusters' || state.page==='behavior') void ensureCustomerRfmLookup();
   main.focus({preventScroll:true});
   window.scrollTo(0,0);
 }
 
 function defaultFilters(date) {
-  return { range: 'year', start: date.slice(0, 4) + '-01-01', end: date, product: '', customer: '', branch:'', sector:'', status:'' };
+  return { range: 'year', start: date.slice(0, 4) + '-01-01', end: date, product: '', customer: '', branch:'', sector:'', status:'', companySize:'' };
 }
 
 function installData(data, reset) {
@@ -191,6 +195,8 @@ function installData(data, reset) {
     state.clusterLoading = false;
     state.clusterBusy = false;
     state.clusterCompareResult = null;
+    state.behaviorTrendGroup = 'month';
+    state.caHidden = new Set();
   } else if (state.filters.range === 'year') {
     const next = defaultFilters(data.date);
     state.filters.start = next.start;
@@ -257,6 +263,7 @@ function filters() {
     ${select('filter-customer', 'Khách hàng', customers, f.customer)}
     ${isRfm&&!isManager()?'':select('filter-branch','Chi nhánh',[['','Tất cả chi nhánh'],...state.data.branches.map(item => [item.code,item.name])],f.branch)}
     ${['analytics','behavior','reports','customerAnalytics'].includes(state.page) ? select('filter-sector','Lĩnh vực',[['','Tất cả lĩnh vực'],...state.data.sectors.map(item => [item,item])],f.sector) : ''}
+    ${state.page==='behavior' ? select('filter-company-size','Quy mô doanh nghiệp',[['','Tất cả quy mô'],['__unset__','Chưa cập nhật'],...state.data.companySizes.map(item => [item.code,item.name])],f.companySize) : ''}
     ${state.page==='orders' ? select('filter-status','Trạng thái đơn',[['','Tất cả trạng thái'],...Object.entries(uiOrderStatuses)],f.status) : ''}
     ${isRfmPage ? `<span class="rfm-status">${state.rfmLoading?'Đang tải kết quả…':rfmRun?.id?'Đang hiển thị kết quả đã lưu.':'Đang hiển thị số liệu xem trước.'}</span>` : ''}
     ${isRfmPage && isManager() ? button(state.rfmBusy?'Đang xử lý…':'Thực hiện phân khúc','run-rfm','',true) : ''}
@@ -272,6 +279,7 @@ function scopedRows(from, through, filterProduct = true) {
     (!f.customer || row.customer === f.customer) &&
     (!f.branch || row.branch === f.branch) &&
     (!['analytics','behavior','reports','customerAnalytics'].includes(state.page) || !f.sector || (state.customers.get(row.customer)?.sector || 'Chưa phân loại') === f.sector) &&
+    (state.page !== 'behavior' || !f.companySize || (f.companySize==='__unset__' ? !state.customers.get(row.customer)?.company_size : state.customers.get(row.customer)?.company_size === f.companySize)) &&
     (state.page !== 'orders' || !f.status || row.status === f.status) &&
     (!filterProduct || !f.product || (f.product.startsWith('group:') ? state.products.get(row.sku)?.category === f.product.slice(6) : row.sku === f.product)));
 }
@@ -313,7 +321,7 @@ function previousDates(f) {
   return [shiftDays(f.start, -length), shiftDays(f.start, -1)];
 }
 
-function kpiCard(title, symbol, amount, unit, tooltip, delta, interval, pts = false) {
+function kpiCard(title, symbol, amount, unit, tooltip, delta, interval, pts = false, countUpRaw = null) {
   const signed = delta === null ? '—' : (delta > 0 ? '+' : delta < 0 ? '−' : '') + one.format(Math.abs(delta)) + (pts ? ' đpt' : '%');
   const tone = delta === null || delta === 0 ? 'flat' : delta < 0 ? 'down' : '';
   const footer = delta === undefined
@@ -321,7 +329,7 @@ function kpiCard(title, symbol, amount, unit, tooltip, delta, interval, pts = fa
     : `<div class="kpi-delta" title="${html(interval)}"><span class="delta ${tone}">${signed}</span><span>${delta === null ? 'Chưa đủ dữ liệu so sánh' : 'so với kỳ trước'}</span></div>`;
   return `<article class="kpi">
     <div class="kpi-top"><span class="kpi-icon">${icon(symbol)}</span>${title}</div>
-    <p class="kpi-amount" title="${html(tooltip)}">${amount}${unit ? '<small>' + unit + '</small>' : ''}</p>
+    <p class="kpi-amount" title="${html(tooltip)}" ${countUpRaw != null ? `data-countup="${countUpRaw}"` : ''}>${amount}${unit ? '<small>' + unit + '</small>' : ''}</p>
     ${footer}
   </article>`;
 }
@@ -384,6 +392,25 @@ function series(rows,range,grouping,mode=false) {
       name: 'Ngày ' + dateLabel(key), short: key.slice(8, 10) + '/' + key.slice(5, 7)
     }));
   }
+  if (grouping === 'week') {
+    const totalDays = (day(range.end) - day(range.start)) / dayMs + 1;
+    const totalWeeks = Math.ceil(totalDays / 7);
+    if (totalWeeks > 60) return null;
+    const buckets = new Map();
+    for (let i = 0; i < totalWeeks; i++) buckets.set(shiftDays(range.start, i * 7), usesSet ? new Set() : 0);
+    const weekKey = date => shiftDays(range.start, Math.floor((day(date) - day(range.start)) / dayMs / 7) * 7);
+    for (const row of rows) {
+      const key = weekKey(row.date);
+      if (!buckets.has(key)) continue;
+      if (usesSet) buckets.get(key).add(bucketKey(row));
+      else buckets.set(key, (buckets.get(key) ?? 0) + bucketValue(row));
+    }
+    return [...buckets].map(([key, value], i) => ({
+      key, value: usesSet ? value.size : value, from: key, to: shiftDays(key, 6),
+      name: 'Tuần ' + (i + 1) + ' · ' + dateLabel(key) + ' – ' + dateLabel(shiftDays(key, 6)),
+      short: 'T' + (i + 1)
+    }));
+  }
   const buckets=new Map();
   const step={month:1,quarter:3,year:12}[grouping];
   const token=date => date.slice(0,4)+'-'+String(Math.floor((Number(date.slice(5,7))-1)/step)*step+1).padStart(2,'0');
@@ -404,7 +431,7 @@ function series(rows,range,grouping,mode=false) {
 }
 
 function trendChart(rows,countOrders=false,comparisonData=null,options={}) {
-  const { groupKey = 'groupBy', allowDay = false, allowYear = true, mode, unitLabel, title: titleOverride } = options;
+  const { groupKey = 'groupBy', allowDay = false, allowWeek = false, allowYear = true, mode, unitLabel, title: titleOverride, zoomable = false, suggestGrouping = false } = options;
   const valueMode = mode ?? countOrders;
   const isOrders = valueMode === true || valueMode === 'orders';
   const isUnits = valueMode === 'units';
@@ -428,10 +455,10 @@ function trendChart(rows,countOrders=false,comparisonData=null,options={}) {
     const comparisonLine = comparison ? comparison.map((item, i) => [x(i), y(item.value)]).map(([cx, cy], i) => i === 0 ? 'M' + cx + ' ' + cy : 'L' + cx + ' ' + cy).join(' ') : '';
     const tick = n => (isOrders || isUnits || isCustomers) ? nf.format(n) : n === 0 ? '0' : n >= 1e9 ? one.format(n / 1e9) + ' tỷ' : n >= 1e6 ? one.format(n / 1e6) + ' tr' : nf.format(n);
     const frequency = Math.ceil(data.length / 12);
-    graph = `<svg class="trend" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ doanh số theo thời gian">
+    graph = `<svg class="trend${zoomable ? ' trend-zoomable' : ''}" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ doanh số theo thời gian"${zoomable && points.length > 1 ? ' data-zoomable="1"' : ''}>
       <defs><linearGradient id="trend-fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="var(--brand-chart-fill)" stop-opacity=".37"/><stop offset="1" stop-color="var(--brand-tint)" stop-opacity=".22"/></linearGradient></defs>
       ${[4,3,2,1,0].map(i => `<path d="M${x0} ${y(i * gap)}H${x1}" stroke="var(--line)" stroke-dasharray="${i ? '4 4' : '0'}"/><text x="48" y="${+y(i * gap) + 4}" text-anchor="end">${tick(i * gap)}</text>`).join('')}
-      ${points.length > 1 ? `<path d="${area}" fill="url(#trend-fill)"/>${comparisonLine ? `<path d="${comparisonLine}" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="6 5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}<path d="${trend}" fill="none" stroke="var(--brand)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}
+      ${points.length > 1 ? `<path d="${area}" class="trend-area" fill="url(#trend-fill)"/>${comparisonLine ? `<path d="${comparisonLine}" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="6 5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}<path d="${trend}" class="trend-line" fill="none" stroke="var(--brand)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}
       ${data.map((item, i) => `<g class="point-group" tabindex="0" role="button" data-point="${i}" data-from="${item.from}" data-to="${item.to}" data-tip="${html(item.name + ' · ' + detailValue(item.value))}" aria-label="${html(item.name + ', ' + detailValue(item.value) + ', xem giao dịch')}">
         <title>${html(item.name + ' · ' + detailValue(item.value))}</title>
         <circle cx="${x(i)}" cy="${y(item.value)}" r="6" fill="white" stroke="var(--brand)" stroke-width="2" class="point-ring ${data.length === 1 ? '' : 'point-visible'}"/>
@@ -441,10 +468,11 @@ function trendChart(rows,countOrders=false,comparisonData=null,options={}) {
   }
   const title = titleOverride ?? (isUnits ? 'Xu hướng tiêu thụ sản phẩm' : isOrders ? 'Xu hướng đơn hàng' : isCustomers ? 'Xu hướng số lượng khách hàng' : 'Xu hướng doanh số');
   const keyLabel = isUnits ? ('Sản lượng' + (unitLabel ? ' (' + unitLabel + ')' : '')) : isOrders ? 'Số đơn hàng' : isCustomers ? 'Khách hàng giao dịch' : 'Doanh số (VND)';
+  const suggestFiner = suggestGrouping && (allowDay || allowWeek) && data && data.length === 1 && !(allowDay && group === 'day') && !(allowWeek && group === 'week');
   return `<section class="panel" aria-labelledby="trend-title"><div class="panel-head">
     <div><h2 id="trend-title">${html(title)}</h2><p>${dateLabel(state.filters.start)} – ${dateLabel(state.filters.end)}</p></div>
-    <div class="period-tabs" aria-label="Nhóm theo thời gian">${allowDay ? `<button type="button" data-group="day" data-group-key="${groupKey}" aria-pressed="${group === 'day'}">Ngày</button>` : ''}<button type="button" data-group="month" data-group-key="${groupKey}" aria-pressed="${group === 'month'}">Tháng</button><button type="button" data-group="quarter" data-group-key="${groupKey}" aria-pressed="${group === 'quarter'}">Quý</button>${allowYear ? `<button type="button" data-group="year" data-group-key="${groupKey}" aria-pressed="${group === 'year'}">Năm</button>` : ''}</div>
-  </div><div class="trend-wrap">${graph}</div><div class="chart-key"><span><i class="swatch" style="background:var(--brand)"></i>${html(keyLabel)}</span>${comparison ? '<span><i class="swatch" style="background:var(--muted)"></i>Kỳ trước</span>' : ''}<span id="trend-readout">Chọn điểm để xem giao dịch</span></div></section>`;
+    <div class="period-tabs" aria-label="Nhóm theo thời gian">${allowDay ? `<button type="button" data-group="day" data-group-key="${groupKey}" aria-pressed="${group === 'day'}">Ngày</button>` : ''}${allowWeek ? `<button type="button" data-group="week" data-group-key="${groupKey}" aria-pressed="${group === 'week'}">Tuần</button>` : ''}<button type="button" data-group="month" data-group-key="${groupKey}" aria-pressed="${group === 'month'}">Tháng</button><button type="button" data-group="quarter" data-group-key="${groupKey}" aria-pressed="${group === 'quarter'}">Quý</button>${allowYear ? `<button type="button" data-group="year" data-group-key="${groupKey}" aria-pressed="${group === 'year'}">Năm</button>` : ''}</div>
+  </div>${suggestFiner ? `<p class="chart-hint">Kỳ lọc chỉ có 1 điểm dữ liệu ở mức nhóm hiện tại — hãy thử nhóm theo ${allowDay ? 'Ngày' : 'Tuần'} để xem rõ hơn.</p>` : ''}<div class="trend-wrap">${graph}</div><div class="chart-key"><span><i class="swatch" style="background:var(--brand)"></i>${html(keyLabel)}</span>${comparison ? '<span><i class="swatch" style="background:var(--muted)"></i>Kỳ trước</span>' : ''}<span id="trend-readout">${zoomable ? 'Chọn điểm để xem giao dịch · kéo chuột để chọn khoảng và thu phóng' : 'Chọn điểm để xem giao dịch'}</span></div></section>`;
 }
 
 function donutChart(rows, options = {}) {
@@ -452,7 +480,7 @@ function donutChart(rows, options = {}) {
     mode = 'revenue', groupBy = row => state.products.get(row.sku)?.category ?? 'Khác',
     title = 'Cơ cấu doanh số', caption = 'Theo nhóm sản phẩm', emptyMessage = 'Chưa có doanh số trong kỳ.',
     centerLabel = 'Doanh số', filterKey = 'product', colorBy, legendLabel = 'Lọc theo nhóm sản phẩm', labelFor = name => name,
-    clickAction, isActive, valueFor, unitWord: unitWordOverride, palette: colors = palette
+    clickAction, isActive, valueFor, unitWord: unitWordOverride, palette: colors = palette, richTooltip = false
   } = options;
   const sum = new Map();
   if (mode === 'orders' || mode === 'customers') {
@@ -493,8 +521,11 @@ function donutChart(rows, options = {}) {
     const len = circumference * value / total;
     const length = list.length === 1 ? len : Math.max(0, len - 2.3);
     const color = colorFor(name, index);
-    const circle = `<circle cx="60" cy="60" r="46" fill="none" stroke="${color}" stroke-width="15" stroke-dasharray="${length} ${circumference}" stroke-dashoffset="${-offset}"><title>${html(labelFor(name))} · ${formatFull(value)}</title></circle>`;
     const share = value / total;
+    const tip = labelFor(name) + ' · ' + formatFull(value) + ' · tỷ trọng ' + percent(share * 100);
+    const circle = richTooltip
+      ? `<circle cx="60" cy="60" r="46" fill="none" stroke="${color}" stroke-width="15" stroke-dasharray="${length} ${circumference}" stroke-dashoffset="${-offset}" tabindex="0" role="img" data-tip="${html(tip)}" aria-label="${html(tip)}" class="donut-arc"><title>${html(tip)}</title></circle>`
+      : `<circle cx="60" cy="60" r="46" fill="none" stroke="${color}" stroke-width="15" stroke-dasharray="${length} ${circumference}" stroke-dashoffset="${-offset}"><title>${html(labelFor(name))} · ${formatFull(value)}</title></circle>`;
     let label = '';
     if (arcLabels && share >= arcLabelMinShare) {
       const theta = (offset + len / 2) / circumference * 2 * Math.PI;
@@ -515,7 +546,7 @@ function donutChart(rows, options = {}) {
     : `data-category="${html(name)}" data-filter-key="${filterKey}" aria-pressed="${state.filters[filterKey] === activeValue(name)}"`;
   return `<section class="panel"><div class="panel-head"><div><h2>${html(title)}</h2><p>${html(caption)}</p></div></div>
     <div class="donut-zone"><div class="donut">
-      <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="46" fill="none" stroke="var(--line)" stroke-width="15"/>${arcs}</svg>
+      <svg viewBox="0 0 120 120" ${richTooltip ? `role="group" aria-label="${html(title)}"` : 'aria-hidden="true"'}><circle cx="60" cy="60" r="46" fill="none" stroke="var(--line)" stroke-width="15"/><g class="donut-arcs">${arcs}</g></svg>
       <div class="donut-center"><strong>${n}${unit ? ' ' + unit : ''}</strong><span>${html(centerLabel)}</span></div>
     </div>
     ${list.length ? `<div class="legend" aria-label="${html(legendLabel)}">${list.map(([name,value], i) => `<button type="button" ${legendAttrs(name)}>
@@ -551,7 +582,7 @@ function growthRateChart(monthlyMap, months) {
         d += (started ? 'L' : 'M') + x(i) + ' ' + y(v) + ' ';
         started = true;
       });
-      return d.trim() ? `<path d="${d.trim()}" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : '';
+      return d.trim() ? `<path d="${d.trim()}" class="trend-line" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : '';
     };
     const dots = (values_, color) => values_.map((v, i) => v === null ? '' : `<g>
         <title>${html(monthCaption(months[i]) + ' · ' + (v > 0 ? '+' : '') + one.format(v) + '%')}</title>
@@ -560,15 +591,15 @@ function growthRateChart(monthlyMap, months) {
     const frequency = Math.ceil(months.length / 12);
     graph = `<svg class="trend growth-chart" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ tốc độ tăng trưởng doanh thu">
       ${ticks.map(t => `<path d="M${x0} ${t.y}H${x1}" stroke="${t.v === 0 ? 'var(--ink)' : 'var(--line)'}" stroke-width="${t.v === 0 ? 1.4 : 1}" stroke-dasharray="${t.v === 0 ? '0' : '4 4'}"/><text x="48" y="${+t.y + 4}" text-anchor="end">${one.format(t.v)}%</text>`).join('')}
-      ${linePath(momSeries, 'var(--brand)')}${linePath(yoySeries, '#6e537f')}
-      ${dots(momSeries, 'var(--brand)')}${dots(yoySeries, '#6e537f')}
+      ${linePath(momSeries, 'var(--brand)')}${linePath(yoySeries, '#6b3fa0')}
+      ${dots(momSeries, 'var(--brand)')}${dots(yoySeries, '#6b3fa0')}
       ${months.map((token, i) => i % frequency === 0 ? `<text x="${x(i)}" y="198" text-anchor="middle">${monthCaption(token).replace('Tháng ', 'T')}</text>` : '').join('')}
     </svg>`;
   }
   return `<section class="panel" aria-labelledby="growth-title"><div class="panel-head">
     <div><h2 id="growth-title">Tốc độ tăng trưởng</h2><p>So sánh theo tháng · mốc 0% là không đổi so với kỳ gốc</p></div></div>
     <div class="trend-wrap">${graph}</div>
-    <div class="chart-key"><span><i class="swatch" style="background:var(--brand)"></i>MoM</span><span><i class="swatch" style="background:#6e537f"></i>YoY</span></div>
+    <div class="chart-key"><span><i class="swatch" style="background:var(--brand)"></i>MoM</span><span><i class="swatch" style="background:#6b3fa0"></i>YoY</span></div>
     </section>`;
 }
 
@@ -633,12 +664,15 @@ function customerCohortBuckets(rows, range, grouping, firstPurchase) {
   });
 }
 
-function newReturningChart(buckets, groupKey) {
+function newReturningChart(buckets, groupKey, options = {}) {
+  const { toggleable = false } = options;
   const group = state[groupKey];
+  const hidden = toggleable ? state.caHidden : new Set();
+  const hideNew = hidden.has('cohort:new'), hideReturn = hidden.has('cohort:returning');
   let graph = '<p class="empty">Chọn khoảng thời gian ngắn hơn để vẽ biểu đồ.</p>';
   if (buckets && buckets.length) {
     const x0 = 57, x1 = 601, y0 = 178, y1 = 15;
-    const max = Math.max(1, ...buckets.map(b => b.newCount + b.returningCount));
+    const max = Math.max(1, ...buckets.map(b => (hideNew ? 0 : b.newCount) + (hideReturn ? 0 : b.returningCount)));
     const magnitude = Math.pow(10, Math.floor(Math.log10(max / 4)));
     const step = [1, 2, 2.5, 5, 6, 7.5, 10].map(n => n * magnitude).find(n => n * 4 >= max);
     const gap = Math.max(1, Math.ceil(step));
@@ -650,21 +684,26 @@ function newReturningChart(buckets, groupKey) {
       ${[4,3,2,1,0].map(i => `<path d="M${x0} ${(y0 - scale(i * gap)).toFixed(1)}H${x1}" stroke="var(--line)" stroke-dasharray="${i ? '4 4' : '0'}"/><text x="48" y="${(y0 - scale(i * gap) + 4).toFixed(1)}" text-anchor="end">${nf.format(i * gap)}</text>`).join('')}
       ${buckets.map((b, i) => {
         const gx = x0 + groupWidth * i + groupWidth / 2;
-        const hNew = scale(b.newCount), hReturn = scale(b.returningCount);
+        const newCount = hideNew ? 0 : b.newCount, returnCount = hideReturn ? 0 : b.returningCount;
+        const hNew = scale(newCount), hReturn = scale(returnCount);
         const tip = b.name + ' · Khách mới ' + nf.format(b.newCount) + ' · Khách quay lại ' + nf.format(b.returningCount);
-        return `<g data-cohort-bar tabindex="0" role="img" data-tip="${html(tip)}" aria-label="${html(tip)}">
+        const drillAttrs = toggleable ? `data-point="${i}" data-from="${b.from}" data-to="${b.to}"` : '';
+        return `<g data-cohort-bar ${drillAttrs} tabindex="0" role="${toggleable ? 'button' : 'img'}" data-tip="${html(tip)}" aria-label="${html(tip)}" style="--i:${i}">
           <title>${html(tip)}</title>
-          <rect x="${(gx - barWidth/2).toFixed(1)}" y="${(y0 - hReturn - hNew).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${hNew.toFixed(1)}" fill="var(--brand)" rx="2"/>
-          <rect x="${(gx - barWidth/2).toFixed(1)}" y="${(y0 - hReturn).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${hReturn.toFixed(1)}" fill="#6679a0" rx="2"/>
+          ${hideNew ? '' : `<rect x="${(gx - barWidth/2).toFixed(1)}" y="${(y0 - hReturn - hNew).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${hNew.toFixed(1)}" fill="var(--brand)" rx="2"/>`}
+          ${hideReturn ? '' : `<rect x="${(gx - barWidth/2).toFixed(1)}" y="${(y0 - hReturn).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${hReturn.toFixed(1)}" fill="#2f5f99" rx="2"/>`}
         </g>${i % frequency === 0 ? `<text x="${gx.toFixed(1)}" y="198" text-anchor="middle">${html(b.short)}</text>` : ''}`;
       }).join('')}
     </svg>`;
   }
+  const legendItem = (key, color, label, hiddenFlag) => toggleable
+    ? `<button type="button" data-ca-toggle="cohort:${key}" aria-pressed="${hiddenFlag}" class="${hiddenFlag ? 'series-off' : ''}"><i class="swatch" style="background:${color}"></i>${html(label)}</button>`
+    : `<span><i class="swatch" style="background:${color}"></i>${html(label)}</span>`;
   return `<section class="panel" aria-labelledby="cohort-title"><div class="panel-head">
     <div><h2 id="cohort-title">Khách hàng mới và khách hàng quay lại</h2><p>${dateLabel(state.filters.start)} – ${dateLabel(state.filters.end)}</p></div>
     <div class="period-tabs" aria-label="Nhóm theo thời gian"><button type="button" data-group="month" data-group-key="${groupKey}" aria-pressed="${group === 'month'}">Tháng</button><button type="button" data-group="quarter" data-group-key="${groupKey}" aria-pressed="${group === 'quarter'}">Quý</button></div>
   </div><div class="trend-wrap">${graph}</div>
-  <div class="chart-key"><span><i class="swatch" style="background:var(--brand)"></i>Khách mới</span><span><i class="swatch" style="background:#6679a0"></i>Khách quay lại</span><span id="cohort-readout">Rê chuột hoặc dùng bàn phím để xem chi tiết</span></div>
+  <div class="chart-key">${legendItem('new', 'var(--brand)', 'Khách mới', hideNew)}${legendItem('returning', '#2f5f99', 'Khách quay lại', hideReturn)}<span id="cohort-readout">Rê chuột hoặc dùng bàn phím để xem chi tiết${toggleable ? ' · Bấm cột để xem theo giai đoạn' : ''}</span></div>
   </section>`;
 }
 
@@ -684,13 +723,14 @@ function repeatRateChart(buckets) {
     const frequency = Math.ceil(buckets.length / 12);
     graph = `<svg class="trend" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ tỷ lệ khách hàng mua lặp lại theo thời gian">
       ${ticks.map(t => `<path d="M${x0} ${y(t)}H${x1}" stroke="var(--line)" stroke-dasharray="${t ? '4 4' : '0'}"/><text x="48" y="${+y(t) + 4}" text-anchor="end">${t}%</text>`).join('')}
-      ${path.trim() ? `<path d="${path.trim()}" fill="none" stroke="var(--brand)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}
+      ${path.trim() ? `<path d="${path.trim()}" class="trend-line" fill="none" stroke="var(--brand)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}
       ${buckets.map((b, i) => {
         if (b.repeatRate === null) return '';
         const tip = b.name + ' · ' + one.format(b.repeatRate) + '% · ' + nf.format(b.repeatCount) + '/' + nf.format(b.total) + ' khách mua lặp lại';
-        return `<g data-repeat-point tabindex="0" role="img" data-tip="${html(tip)}" aria-label="${html(tip)}">
+        return `<g data-repeat-point data-point="${i}" data-from="${b.from}" data-to="${b.to}" tabindex="0" role="button" data-tip="${html(tip)}" aria-label="${html(tip + ', xem giao dịch')}">
           <title>${html(tip)}</title>
           <circle cx="${x(i)}" cy="${y(b.repeatRate)}" r="5" fill="white" stroke="var(--brand)" stroke-width="2"/>
+          <circle cx="${x(i)}" cy="${y(b.repeatRate)}" r="13" fill="transparent"/>
         </g>${i % frequency === 0 ? `<text x="${x(i)}" y="198" text-anchor="middle">${html(b.short)}</text>` : ''}`;
       }).join('')}
     </svg>`;
@@ -698,12 +738,12 @@ function repeatRateChart(buckets) {
   return `<section class="panel" aria-labelledby="repeat-title"><div class="panel-head">
     <div><h2 id="repeat-title">Tỷ lệ khách hàng mua lặp lại theo thời gian</h2><p>${dateLabel(state.filters.start)} – ${dateLabel(state.filters.end)}</p></div></div>
     <div class="trend-wrap">${graph}</div>
-    <div class="chart-key"><span><i class="swatch" style="background:var(--brand)"></i>Tỷ lệ mua lặp lại</span><span id="repeat-readout">Rê chuột hoặc dùng bàn phím để xem chi tiết</span></div>
+    <div class="chart-key"><span><i class="swatch" style="background:var(--brand)"></i>Tỷ lệ mua lặp lại</span><span id="repeat-readout">Rê chuột hoặc dùng bàn phím để xem chi tiết · bấm điểm để xem theo giai đoạn</span></div>
     </section>`;
 }
 
 function histogramChart(bars, options = {}) {
-  const { title = '', caption = '' } = options;
+  const { title = '', caption = '', interactive = false } = options;
   let graph = '<p class="empty">Chưa có dữ liệu trong kỳ.</p>';
   const total = bars.reduce((s, b) => s + b.count, 0);
   if (total > 0) {
@@ -718,7 +758,7 @@ function histogramChart(bars, options = {}) {
         const gx = x0 + groupWidth * i + groupWidth / 2;
         const h = scale(b.count);
         const tip = b.label + ' đơn · ' + nf.format(b.count) + ' khách hàng';
-        return `<g tabindex="0" role="img" aria-label="${html(tip)}">
+        return `<g tabindex="0" role="img" aria-label="${html(tip)}" style="--i:${i}" ${interactive ? `data-tip="${html(tip)}"` : ''}>
           <title>${html(tip)}</title>
           <rect x="${(gx - barWidth/2).toFixed(1)}" y="${(y0 - h).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${h.toFixed(1)}" fill="var(--brand)" rx="3"/>
           <text x="${gx.toFixed(1)}" y="${(y0 - h - 6).toFixed(1)}" text-anchor="middle" font-weight="700">${nf.format(b.count)}</text>
@@ -829,6 +869,90 @@ function clusterScatterChart(items, axisX, axisY, clusterCount) {
     ${legend}
     <p class="treemap-readout">Rê chuột hoặc dùng bàn phím để xem tên khách hàng, cụm và giá trị trục</p>
     </section>`;
+}
+
+function behaviorScatterChart(items, axisX, axisY) {
+  let graph = '<p class="empty">Chưa có dữ liệu.</p>';
+  if (items.length) {
+    const x0 = 57, x1 = 601, y0 = 178, y1 = 15;
+    const xs = items.map(axisX.value), ys = items.map(axisY.value);
+    const maxX = Math.max(1, ...xs), minX = Math.min(0, ...xs);
+    const maxY = Math.max(1, ...ys), minY = Math.min(0, ...ys);
+    const spanX = (maxX - minX) || 1, spanY = (maxY - minY) || 1;
+    const x = v => x0 + (x1 - x0) * (v - minX) / spanX;
+    const y = v => y0 - (y0 - y1) * (v - minY) / spanY;
+    const tickX = [0,.25,.5,.75,1].map(p => minX + spanX*p);
+    const tickY = [0,.25,.5,.75,1].map(p => minY + spanY*p);
+    graph = `<svg class="trend scatter" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ tần suất mua hàng theo giá trị trung bình mỗi đơn">
+      ${tickY.map(t => `<path d="M${x0} ${y(t).toFixed(1)}H${x1}" stroke="var(--line)" stroke-dasharray="${t?'4 4':'0'}"/><text x="48" y="${(y(t)+4).toFixed(1)}" text-anchor="end">${axisY.format(t)}</text>`).join('')}
+      ${tickX.map(t => `<text x="${x(t).toFixed(1)}" y="198" text-anchor="middle">${axisX.format(t)}</text>`).join('')}
+      <text x="${(x0+x1)/2}" y="14" text-anchor="middle" font-weight="700">${html(axisY.label)} theo ${html(axisX.label)}</text>
+      ${items.map(item => {
+        const tip = customerName(item.code) + ' · ' + axisX.label + ' ' + axisX.format(axisX.value(item)) + ' · ' + axisY.label + ' ' + axisY.format(axisY.value(item));
+        return `<g tabindex="0" role="button" data-business="customer-detail" data-key="${html(item.code)}" data-tip="${html(tip)}" aria-label="${html(tip + ', xem hồ sơ khách hàng')}">
+          <title>${html(tip)}</title>
+          <circle cx="${x(axisX.value(item)).toFixed(1)}" cy="${y(axisY.value(item)).toFixed(1)}" r="5" fill="var(--brand)" fill-opacity=".75" stroke="white" stroke-width="1"/>
+        </g>`;
+      }).join('')}
+    </svg>`;
+  }
+  return `<section class="panel"><div class="panel-head"><div><h2>Tần suất mua hàng và giá trị trung bình mỗi đơn</h2><p>Mỗi điểm là một khách hàng · bấm để xem hồ sơ</p></div></div>
+    <div class="trend-wrap">${graph}</div>
+    <p class="treemap-readout">Rê chuột hoặc dùng bàn phím để xem tên khách hàng, bấm điểm để mở hồ sơ</p>
+    </section>`;
+}
+
+function matrixHeatmapChart(options) {
+  const { title, caption, rowLabels, colLabels, valueFor, tipFor, emptyMessage = 'Chưa có dữ liệu trong kỳ.' } = options;
+  const grid = rowLabels.map((row,r) => colLabels.map((col,c) => valueFor(r,c)));
+  const max = Math.max(1, ...grid.flat());
+  const hasData = grid.flat().some(v => v > 0);
+  // Fixed 620x224 viewBox matches the convention every other .trend chart uses (trendChart/histogramChart/etc all
+  // use ~620-wide viewBoxes), so the shared CSS width:100% scaling keeps text/label size consistent across charts
+  // instead of blowing up small custom viewBoxes to fill the same panel width.
+  const width = 620, height = 224, left = 132, top = 12, right = 12, bottomLabel = 30, gap = 3;
+  const cols = colLabels.length, rows = rowLabels.length;
+  const gridW = width - left - right, gridH = height - top - bottomLabel;
+  const cellW = (gridW - gap * (cols - 1)) / cols;
+  const cellH = (gridH - gap * (rows - 1)) / rows;
+  const cells = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const value = grid[r][c];
+      const x = left + c * (cellW + gap);
+      const y = top + r * (cellH + gap);
+      const opacity = value ? 0.12 + 0.88 * value / max : 0;
+      const tip = tipFor ? tipFor(r,c,value) : (rowLabels[r] + ' · ' + colLabels[c] + ' · ' + nf.format(value));
+      cells.push(`<g data-heatmap-cell tabindex="0" role="img" data-tip="${html(tip)}" aria-label="${html(tip)}">
+        <title>${html(tip)}</title>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${cellW.toFixed(1)}" height="${cellH.toFixed(1)}" rx="4" fill="var(--brand)" fill-opacity="${opacity.toFixed(2)}" stroke="var(--line)"/>
+      </g>`);
+    }
+  }
+  const colLabelsText = colLabels.map((label,c) => `<text x="${(left + c*(cellW+gap) + cellW/2).toFixed(1)}" y="${top + gridH + 18}" text-anchor="middle" font-size="10">${html(label)}</text>`).join('');
+  const rowLabelsText = rowLabels.map((label,r) => `<text x="${left - 10}" y="${(top + r*(cellH+gap) + cellH/2 + 3.5).toFixed(1)}" text-anchor="end" font-size="10">${html(label)}</text>`).join('');
+  const graph = `<svg class="trend heatmap" viewBox="0 0 ${width} ${height}" role="group" aria-label="${html(title)}">
+    ${cells.join('')}${colLabelsText}${rowLabelsText}
+  </svg>`;
+  return `<section class="panel"><div class="panel-head"><div><h2>${html(title)}</h2><p>${html(caption)}</p></div></div>
+    <div class="trend-wrap heatmap-wrap">${hasData ? graph : `<p class="empty">${html(emptyMessage)}</p>`}</div>
+    <p class="treemap-readout">Rê chuột hoặc dùng bàn phím để xem giá trị từng ô</p>
+    </section>`;
+}
+
+function niceBuckets(values, labelFor, count = 6) {
+  const positives = values.filter(v => v > 0);
+  if (!positives.length) return [];
+  const max = Math.max(...positives);
+  const magnitude = Math.pow(10, Math.floor(Math.log10(Math.max(1, max) / count)));
+  const step = [1,2,2.5,5,10].map(n => n * magnitude).find(n => n * count >= max) ?? magnitude * count;
+  const edges = Array.from({ length: count }, (_, i) => step * (i + 1));
+  const buckets = edges.map((edge,i) => ({ label: labelFor(i ? edges[i-1] : 0, edge, i === count-1), count: 0 }));
+  for (const value of values) {
+    const index = Math.min(count - 1, Math.floor(value / step));
+    buckets[Math.max(0,index)].count++;
+  }
+  return buckets;
 }
 
 function rfmPeriodTrendChart(periods) {
@@ -972,7 +1096,7 @@ function paretoChart(items, options = {}) {
       <path d="M${x0} ${marker80.toFixed(1)}H${x1}" stroke="#a4483d" stroke-width="1.4" stroke-dasharray="5 4"/>
       <text x="${(x1 + 4).toFixed(1)}" y="${(marker80 + 4).toFixed(1)}" font-size="10" fill="#a4483d">80%</text>
       ${barsSvg}
-      <path d="${line}" fill="none" stroke="var(--brand)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      <path d="${line}" class="trend-line" fill="none" stroke="var(--brand)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
       ${linePoints.map(([px, py], i) => `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3" fill="var(--brand)"><title>${html(visible[i].name)} · Lũy kế ${one.format(visible[i].cumulative)}%</title></circle>`).join('')}
       ${visible.map((item, i) => i % labelFrequency === 0 ? `<text x="${x(i).toFixed(1)}" y="198" text-anchor="middle" font-size="10">${html(truncateLabel(item.name, barWidth + 10, 5))}</text>` : '').join('')}
     </svg>`;
@@ -1226,11 +1350,14 @@ function renderMain() {
   main.classList.toggle('page-customerAnalytics', state.page === 'customerAnalytics');
   main.classList.toggle('page-rfm', state.page === 'rfm');
   main.classList.toggle('page-warehouseDashboard', state.page === 'warehouseDashboard');
+  main.classList.toggle('page-behavior', state.page === 'behavior');
   if (state.data.locked || state.data.mustChange) { main.innerHTML=loginLanding(); return; }
   const page = navigation[state.page];
   const view = businessViews;
   main.innerHTML = `<div class="page-heading"><div><h1 class="dashboard-title">${page.heading}</h1><p>${page.caption}</p></div>
     <span class="date-stamp">${icon('calendar')} Dữ liệu đến ${dateLabel(state.data.date)}</span></div>` + view[state.page]();
+  main.querySelectorAll('[data-zoomable]').forEach(wireZoomBrush);
+  main.querySelectorAll('.kpi-amount[data-countup]').forEach(el => animateCountUp(el, Number(el.dataset.countup), n => nf.format(Math.round(n))));
 }
 
 function render() {
@@ -1356,10 +1483,14 @@ function pointAction(point) {
 }
 
 document.addEventListener('click', event => {
-  const node = event.target.closest('[data-nav],[data-action],[data-group],[data-category],[data-segment],[data-paging],[data-point],[data-order],[data-customer-orders]');
+  const node = event.target.closest('[data-nav],[data-action],[data-group],[data-category],[data-segment],[data-paging],[data-point],[data-order],[data-customer-orders],[data-ca-toggle]');
   if (!node || !state.data) return;
   const d = node.dataset;
-  if (d.nav) {
+  if (d.caToggle !== undefined) {
+    if (state.caHidden.has(d.caToggle)) state.caHidden.delete(d.caToggle); else state.caHidden.add(d.caToggle);
+    renderMain();
+    main.querySelector('[data-ca-toggle="' + d.caToggle + '"]')?.focus({ preventScroll: true });
+  } else if (d.nav) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     replacePage(d.nav);
@@ -1474,7 +1605,7 @@ main.addEventListener('change', event => {
     return;
   }
   const f = state.filters;
-  const ids = ['filter-range','filter-product','filter-customer','filter-branch','filter-sector','filter-status','rfm-date','date-start','date-end'];
+  const ids = ['filter-range','filter-product','filter-customer','filter-branch','filter-sector','filter-company-size','filter-status','rfm-date','date-start','date-end'];
   if (!f || !ids.includes(id)) return;
   state.filterError = '';
   if (id === 'filter-range') applyRange(value);
@@ -1482,6 +1613,7 @@ main.addEventListener('change', event => {
   if (id === 'filter-customer') f.customer = value;
   if (id === 'filter-branch') f.branch=value;
   if (id === 'filter-sector') f.sector=value;
+  if (id === 'filter-company-size') f.companySize=value;
   if (id === 'filter-status') f.status=value;
   if (id === 'rfm-date') {
     if (value >= '2000-01-01' && value <= state.data.date && Number.isFinite(day(value))) {
@@ -1561,6 +1693,108 @@ main.addEventListener('keydown', event => {
     pointAction(point);
   }
 });
+
+function prefersReducedMotion() { return matchMedia('(prefers-reduced-motion: reduce)').matches; }
+function animateCountUp(el, target, format = (n => String(n)), duration = 500) {
+  if (!el) return;
+  if (prefersReducedMotion() || !Number.isFinite(target)) { el.textContent = format(target); return; }
+  const start = performance.now();
+  const step = now => {
+    const t = Math.min(1, (now - start) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    el.textContent = format(target * eased);
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+document.body.insertAdjacentHTML('beforeend', '<div id="chart-tip" class="chart-tip" role="status" hidden></div>');
+const chartTip = document.getElementById('chart-tip');
+function showChartTip(event, node) {
+  const tip = node.dataset.tip;
+  if (!tip) { hideChartTip(); return; }
+  chartTip.replaceChildren();
+  tip.split(' · ').forEach((part, i) => {
+    const row = document.createElement('div');
+    row.className = i === 0 ? 'chart-tip-name' : 'chart-tip-value';
+    row.textContent = part;
+    chartTip.appendChild(row);
+  });
+  const rect = node.getBoundingClientRect();
+  const x = typeof event.clientX === 'number' && event.clientX ? event.clientX : rect.left + rect.width / 2;
+  const y = typeof event.clientY === 'number' && event.clientY ? event.clientY : rect.top;
+  chartTip.hidden = false;
+  const tipRect = chartTip.getBoundingClientRect();
+  chartTip.style.left = Math.min(x + 14, window.innerWidth - tipRect.width - 10) + 'px';
+  chartTip.style.top = Math.max(y - 12, 8) + 'px';
+}
+function hideChartTip() { chartTip.hidden = true; }
+main.addEventListener('pointermove', event => {
+  const node = event.target.closest('[data-tip]');
+  if (node) showChartTip(event, node); else hideChartTip();
+});
+main.addEventListener('pointerleave', () => hideChartTip());
+main.addEventListener('focusin', event => {
+  const node = event.target.closest('[data-tip]');
+  if (node) showChartTip(event, node);
+});
+main.addEventListener('focusout', event => {
+  if (event.target.closest('[data-tip]')) hideChartTip();
+});
+
+function wireZoomBrush(svg) {
+  if (!svg || svg.dataset.zoomWired) return;
+  svg.dataset.zoomWired = '1';
+  const viewBoxWidth = svg.viewBox.baseVal?.width || 620;
+  let startX = null, brushRect = null;
+  const nearestPoint = clientX => {
+    const rect = svg.getBoundingClientRect();
+    const svgX = (clientX - rect.left) / rect.width * viewBoxWidth;
+    let nearest = null, nearestDist = Infinity;
+    svg.querySelectorAll('.point-group[data-point]').forEach(g => {
+      const cx = Number(g.querySelector('circle')?.getAttribute('cx'));
+      const dist = Math.abs(cx - svgX);
+      if (dist < nearestDist) { nearestDist = dist; nearest = g; }
+    });
+    return nearest;
+  };
+  svg.addEventListener('pointerdown', event => {
+    if (event.target.closest('.point-group') || event.button !== 0) return;
+    startX = event.clientX;
+    svg.setPointerCapture(event.pointerId);
+    brushRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    brushRect.setAttribute('class', 'zoom-brush');
+    brushRect.setAttribute('y', '15');
+    brushRect.setAttribute('height', '163');
+    svg.appendChild(brushRect);
+  });
+  svg.addEventListener('pointermove', event => {
+    if (startX === null) return;
+    const rect = svg.getBoundingClientRect();
+    const x0 = (Math.min(startX, event.clientX) - rect.left) / rect.width * viewBoxWidth;
+    const x1 = (Math.max(startX, event.clientX) - rect.left) / rect.width * viewBoxWidth;
+    brushRect.setAttribute('x', x0);
+    brushRect.setAttribute('width', Math.max(1, x1 - x0));
+  });
+  const endBrush = event => {
+    if (startX === null) return;
+    const a = nearestPoint(startX), b = nearestPoint(event.clientX);
+    const dragged = Math.abs(event.clientX - startX) > 6;
+    startX = null;
+    brushRect?.remove();
+    brushRect = null;
+    if (dragged && a && b && a !== b) {
+      const f = state.filters;
+      const from = [a.dataset.from, b.dataset.from].sort()[0];
+      const to = [a.dataset.to, b.dataset.to].sort().at(-1);
+      f.start = from; f.end = to; f.range = 'custom';
+      state.orderPage = 1;
+      renderMain();
+    }
+  };
+  svg.addEventListener('pointerup', endBrush);
+  svg.addEventListener('pointercancel', () => { startX = null; brushRect?.remove(); brushRect = null; });
+}
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     if (state.menu) {
@@ -1588,7 +1822,7 @@ async function initialize() {
     syncPage();
     render();
     if (state.page==='rfm') { prepareRfmView(); void ensureRfmPeriodsData(); }
-    if (state.page==='customerAnalytics' || state.page==='clusters') void ensureCustomerRfmLookup();
+    if (state.page==='customerAnalytics' || state.page==='clusters' || state.page==='behavior') void ensureCustomerRfmLookup();
   } catch (error) {
     main.innerHTML = `<div class="initial" role="alert">${html(error.message)} <button class="btn" type="button" id="try-again">Thử lại</button></div>`;
     document.querySelector('#try-again').addEventListener('click', () => {

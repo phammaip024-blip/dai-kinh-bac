@@ -346,7 +346,7 @@ dialog::backdrop { background: #3f0010aa; }
   .legend button { font-size: .82rem; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; }
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 
 .nav-modules { gap: 5px; margin-top: 30px; }
@@ -551,6 +551,55 @@ td .row-actions { flex-wrap: nowrap; }
 
 /* Dashboard 04 - Phân tích khách hàng: giữ font Segoe UI riêng cho trang này. */
 .page-customerAnalytics { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+
+/* Interactive/Animated Dashboard - áp dụng toàn site (mọi trang dùng chung các hàm vẽ biểu đồ
+   trong app.js chia sẻ đúng các class/selector này). Mọi animation trong khoảng 300-600ms,
+   tắt qua prefers-reduced-motion ở khối @media cuối file. */
+.trend-line { stroke-dasharray: 30000; stroke-dashoffset: 30000; animation: ca-draw .5s ease-out forwards; }
+.trend-area { opacity: 0; animation: ca-fade .5s ease-out .12s forwards; }
+.trend:not(.heatmap) rect:not(.zoom-brush) { transform-box: fill-box; transform-origin: bottom; animation: ca-grow .4s ease-out calc(var(--i, 0) * 30ms) both; }
+.heatmap rect, .treemap rect { animation: ca-fade .35s ease-out both; }
+.scatter circle { transform-box: fill-box; transform-origin: center; animation: ca-pop .35s ease-out backwards; }
+.donut > svg { transform-origin: 50% 50%; animation: ca-donut-in .45s ease-out both; }
+.ranking-entry i::before { animation: ca-bar-grow .45s ease-out calc(var(--i, 0) * 40ms) both; }
+.bar-list .bar-fill { width: var(--w); animation: ca-bar-grow2 .45s ease-out calc(var(--i, 0) * 30ms) both; }
+@keyframes ca-draw { to { stroke-dashoffset: 0; } }
+@keyframes ca-fade { to { opacity: 1; } }
+@keyframes ca-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes ca-pop { from { opacity: 0; transform: scale(.3); } to { opacity: 1; transform: scale(1); } }
+@keyframes ca-donut-in { from { opacity: 0; transform: scale(.72) rotate(-70deg); } to { opacity: 1; transform: scale(1) rotate(0); } }
+@keyframes ca-bar-grow { from { width: 0; } to { width: var(--length); } }
+@keyframes ca-bar-grow2 { from { width: 0; } to { width: var(--w); } }
+
+/* Hover/focus làm nổi bật dữ liệu đang chọn, mờ phần còn lại */
+.trend:has(rect:hover,rect:focus-visible) rect:not(:hover):not(:focus-visible):not(.zoom-brush) { opacity: .4; transition: opacity .15s; }
+.trend:has(.point-group:hover,.point-group:focus-visible) .point-group:not(:hover):not(:focus-visible) { opacity: .45; transition: opacity .15s; }
+.donut > svg:has(.donut-arc:hover,.donut-arc:focus-visible) .donut-arc { opacity: .35; transition: opacity .15s; }
+.donut-arc:hover, .donut-arc:focus-visible { opacity: 1 !important; stroke-width: 17; outline: none; }
+[data-cohort-bar], [data-repeat-point] { cursor: pointer; }
+
+/* Legend bật/tắt chuỗi dữ liệu (Khách mới / Khách quay lại) */
+.chart-key button { border: 0; background: transparent; display: inline-flex; align-items: center; gap: 5px; cursor: pointer; font: inherit; color: inherit; padding: 2px 5px; border-radius: 6px; }
+.chart-key button:hover, .chart-key button:focus-visible { background: var(--brand-wash); }
+.chart-key button.series-off { opacity: .45; }
+.chart-key button.series-off .swatch { background: var(--line) !important; }
+
+/* Gợi ý nhóm theo Ngày/Tuần khi chỉ có 1 điểm dữ liệu, và chip "đang lọc theo lĩnh vực" */
+.chart-hint { font-size: .8rem; color: var(--muted); margin: 2px 0 8px; display: flex; align-items: center; gap: 6px; }
+.chart-hint strong { color: var(--brand-strong); }
+.chart-hint button { border: 0; background: var(--brand-wash); color: var(--brand-strong); border-radius: 6px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 auto; }
+.chart-hint .icon { width: 12px; height: 12px; }
+
+/* Zoom theo khoảng ngày trên biểu đồ xu hướng (kéo chuột để chọn khoảng) */
+svg.trend-zoomable { cursor: crosshair; touch-action: none; }
+.zoom-brush { fill: var(--brand); opacity: .15; }
+
+/* Tooltip nổi khi rê chuột/focus vào điểm dữ liệu (xem app.js showChartTip) */
+.chart-tip { position: fixed; z-index: 80; pointer-events: none; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.14); padding: 7px 10px; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; max-width: 230px; }
+.chart-tip[hidden] { display: none; }
+.chart-tip-name { color: var(--muted); font-size: .78rem; margin-bottom: 2px; }
+.chart-tip-value { color: var(--ink); font-weight: 700; }
+
 .dialog-subsection { margin: 14px 0; }
 .dialog-subsection h3 { font-size: .88rem; font-weight: 750; color: var(--ink); margin-bottom: 7px; }
 .dialog-subsection .empty { min-height: auto; padding: 10px; justify-content: flex-start; }

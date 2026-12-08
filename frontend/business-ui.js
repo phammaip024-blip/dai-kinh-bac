@@ -721,9 +721,9 @@ function barList(title,caption,rows,variant) {
   const labelCol=wide?Math.min(34,Math.max(12,...rows.map(row=>row.label.length)))+'ch':'';
   const listStyle=wide?` style="--label-col:${labelCol}"`:'';
   return `<section class="panel"><div class="panel-head"><div><h2>${html(title)}</h2><p>${html(caption)}</p></div></div>
-    ${rows.length?`<div class="${listClass}"${listStyle}>${rows.map(row=>`<div class="bar-row">
+    ${rows.length?`<div class="${listClass}"${listStyle}>${rows.map((row,i)=>`<div class="bar-row" style="--i:${i}">
       <span class="bar-label" title="${html(row.label)}">${html(row.label)}</span>
-      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2,row.value/max*100)}%"></div></div>
+      <div class="bar-track"><div class="bar-fill" style="--w:${Math.max(2,row.value/max*100)}%"></div></div>
       <span class="bar-value">${nf.format(row.value)}</span>
     </div>`).join('')}</div>` : '<p class="empty">Chưa có dữ liệu trong kỳ.</p>'}</section>`;
 }
@@ -1450,21 +1450,21 @@ function renderWarehouseDashboard() {
   const toolbar=`<section class="panel report-toolbar"><div><strong>Khoảng thời gian xem số phiếu và biểu đồ nhập – xuất</strong></div>
     <div class="row-actions">${filterDate('warehouseDashboard','start','Từ ngày',f.start)}${filterDate('warehouseDashboard','end','Đến ngày',f.end)}</div></section>`;
   return demoStatusCard()+toolbar+`<div class="kpi-grid" aria-label="Các chỉ số kho">
-    ${kpiCard('Tổng SKU đang quản lý','box',nf.format(totalSkus),'','Số SKU có hoạt động nhập, xuất hoặc tồn đầu kỳ')}
-    ${kpiCard('Tổng tồn thực tế','box',nf.format(totalQty),'','Tổng số lượng tồn tại tất cả các kho')}
+    ${kpiCard('Tổng SKU đang quản lý','box',nf.format(totalSkus),'','Số SKU có hoạt động nhập, xuất hoặc tồn đầu kỳ',undefined,undefined,false,totalSkus)}
+    ${kpiCard('Tổng tồn thực tế','box',nf.format(totalQty),'','Tổng số lượng tồn tại tất cả các kho',undefined,undefined,false,totalQty)}
     ${kpiCard('Tổng giá trị tồn kho','money',hasAnyValue?showMoney(totalValue):'—','',hasAnyValue?'Chỉ tính các SKU có dữ liệu giá vốn':'Chưa có dữ liệu giá vốn')}
-    ${kpiCard('SKU sắp hết hàng','box',nf.format(outCount),'','Tồn thực tế bằng 0')}
-    ${kpiCard('SKU dưới mức tối thiểu','box',nf.format(lowCount),'','Dưới mức tồn tối thiểu đã thiết lập')}
-    ${kpiCard('SKU tồn lâu','box',nf.format(staleCount),'','Không phát sinh xuất kho trong ngưỡng đã thiết lập')}
-    ${kpiCard('Phiếu nhập trong kỳ','box',nf.format(receipts.length),'','Phiếu đã xác nhận trong khoảng thời gian chọn')}
-    ${kpiCard('Phiếu xuất trong kỳ','box',nf.format(issues.length),'','Phiếu đã xác nhận trong khoảng thời gian chọn')}
+    ${kpiCard('SKU sắp hết hàng','box',nf.format(outCount),'','Tồn thực tế bằng 0',undefined,undefined,false,outCount)}
+    ${kpiCard('SKU dưới mức tối thiểu','box',nf.format(lowCount),'','Dưới mức tồn tối thiểu đã thiết lập',undefined,undefined,false,lowCount)}
+    ${kpiCard('SKU tồn lâu','box',nf.format(staleCount),'','Không phát sinh xuất kho trong ngưỡng đã thiết lập',undefined,undefined,false,staleCount)}
+    ${kpiCard('Phiếu nhập trong kỳ','box',nf.format(receipts.length),'','Phiếu đã xác nhận trong khoảng thời gian chọn',undefined,undefined,false,receipts.length)}
+    ${kpiCard('Phiếu xuất trong kỳ','box',nf.format(issues.length),'','Phiếu đã xác nhận trong khoảng thời gian chọn',undefined,undefined,false,issues.length)}
   </div>`+
   barList('Nhập kho theo tháng','Số lượng nhập đã xác nhận',months.map(m=>({label:monthCaption(m),value:byMonthIn.get(m)??0})))+
   barList('Xuất kho theo tháng','Số lượng xuất đã xác nhận',months.map(m=>({label:monthCaption(m),value:byMonthOut.get(m)??0})))+
   donutChart(stock,{mode:'sum',groupBy:s=>s.category,valueFor:s=>s.actualQty,
     title:'Cơ cấu tồn kho theo nhóm sản phẩm',caption:'Theo số lượng tồn thực tế',
     emptyMessage:'Chưa có dữ liệu tồn kho.',centerLabel:'Tổng tồn kho',filterKey:'none',
-    palette:warehouseGroupPalette,legendLabel:'Tồn thực tế và tỷ lệ theo nhóm sản phẩm',arcLabels:true})+
+    palette:warehouseGroupPalette,legendLabel:'Tồn thực tế và tỷ lệ theo nhóm sản phẩm',arcLabels:true,richTooltip:true})+
   barList(stockLimit===10?'Top 10 sản phẩm tồn cao':'Top 5 sản phẩm tồn cao','Theo tồn thực tế',topStock.map(s=>({label:s.sku+' · '+s.name,value:s.actualQty})),'wide')+
   barList(outLimit===10?'Top 10 sản phẩm xuất nhiều':'Top 5 sản phẩm xuất nhiều','Theo tổng số lượng đã xuất',topOut.map(s=>({label:s.sku+' · '+s.name,value:s.totalOut})),'wide');
 }
@@ -1726,9 +1726,9 @@ function renderAnalytics() {
     ${growthKpiCard('Tăng trưởng MoM','repeat',mom)}
     ${growthKpiCard('Tăng trưởng YoY','repeat',yoy)}
     ${kpiCard('Giá trị trung bình đơn hàng','money',...compactMoney(metrics.aov),showMoney(metrics.aov))}
-    ${kpiCard('Tổng số đơn hàng','orders',nf.format(metrics.orders),'','')}
+    ${kpiCard('Tổng số đơn hàng','orders',nf.format(metrics.orders),'','',undefined,undefined,false,metrics.orders)}
   </div>
-  <div class="charts">${trendChart(rows,false,null,{groupKey:'revenueGroupBy',allowDay:true})}${yearComparisonChart(monthlyMap,months,f)}</div>
+  <div class="charts">${trendChart(rows,false,null,{groupKey:'revenueGroupBy',allowDay:true,zoomable:true})}${yearComparisonChart(monthlyMap,months,f)}</div>
   ${growthRateChart(monthlyMap,months)}
   <div class="pair-grid">
     <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo nhân viên kinh doanh</h2><p>Theo người bán được ghi nhận ở giao dịch</p></div></div>
@@ -1849,10 +1849,10 @@ function renderProductAnalytics() {
   const byUnitsSku=multiUnit?skuAggregate(unitRows):bySku;
 
   return productFilterBar()+productBreadcrumb()+`<div class="kpi-grid" aria-label="Các chỉ số phân tích sản phẩm">
-    ${kpiCard('Tổng số mã hàng đã bán','box',nf.format(skuCount),'','')}
+    ${kpiCard('Tổng số mã hàng đã bán','box',nf.format(skuCount),'','',undefined,undefined,false,skuCount)}
     ${kpiCard('Tổng sản lượng bán','repeat',nf.format(totalUnits),activeUnit,'')}
     ${kpiCard('Doanh thu từ sản phẩm','money',...compactMoney(totalRevenue),showMoney(totalRevenue))}
-    ${kpiCard('Số sản phẩm phát sinh bán','grid',nf.format(productCount),'','')}
+    ${kpiCard('Số sản phẩm phát sinh bán','grid',nf.format(productCount),'','',undefined,undefined,false,productCount)}
     ${rankKpiCard('Sản phẩm doanh thu cao nhất','money',topRevenueProduct,'revenue')}
     ${rankKpiCard('Sản phẩm sản lượng cao nhất','orders',topUnitsProduct,'units')}
   </div>
@@ -1867,7 +1867,7 @@ function renderProductAnalytics() {
     <section class="panel"><div class="panel-head"><div><h2>Top 10 mã hàng theo sản lượng</h2><p>Sắp xếp giảm dần${multiUnit?' · Đơn vị '+html(activeUnit):''}</p></div></div>
       ${paintRanking([...byUnitsSku].sort((a,b)=>b.units-a.units).slice(0,10),key=>key,'units','drill-sku',activeUnit||'đơn vị')}</section>
   </div>
-  <div class="charts">${trendChart(unitRows,false,null,{groupKey:'productGroupBy',allowDay:true,mode:'units',unitLabel:activeUnit})}${paretoChart(bySku)}</div>
+  <div class="charts">${trendChart(unitRows,false,null,{groupKey:'productGroupBy',allowDay:true,mode:'units',unitLabel:activeUnit,zoomable:true})}${paretoChart(bySku)}</div>
   ${skuDetailTable(rows,totalRevenue)}`;
 }
 
@@ -1911,40 +1911,137 @@ function renderCustomerAnalytics() {
   const top10 = [...byCustomer].sort((a,b)=>b.revenue-a.revenue).slice(0,10);
   const histogram = purchaseFrequencyHistogram(validRows);
 
-  return filters() +
-    `<div class="pair-grid">${newReturningChart(cohort,'customerGroupBy')}${trendChart(validRows,false,null,{groupKey:'customerGroupBy',allowDay:false,allowYear:false,mode:'customers'})}</div>` +
+  const sectorFilterChip = f.sector ? `<p class="chart-hint">Đang lọc theo lĩnh vực: <strong>${html(f.sector)}</strong>
+    <button type="button" data-category="${html(f.sector)}" data-filter-key="sector" aria-label="Bỏ lọc theo lĩnh vực">${icon('close')}</button></p>` : '';
+  return filters() + sectorFilterChip +
+    `<div class="pair-grid">${newReturningChart(cohort,'customerGroupBy',{toggleable:true})}${trendChart(validRows,false,null,{groupKey:'customerGroupBy',allowDay:true,allowWeek:true,allowYear:false,mode:'customers',zoomable:true,suggestGrouping:true})}</div>` +
     `<div class="pair-grid">${donutChart(validRows,{mode:'customers',groupBy:row=>state.customers.get(row.customer)?.sector||'Chưa phân loại',
       title:'Khách hàng theo lĩnh vực hoạt động',caption:'Đếm theo mã khách hàng duy nhất, chỉ khách có đơn trong kỳ lọc',
-      emptyMessage:'Chưa có khách hàng giao dịch trong kỳ.',centerLabel:'Khách hàng',filterKey:'sector',colorBy:sectorColor,legendLabel:'Lọc theo lĩnh vực'})}
+      emptyMessage:'Chưa có khách hàng giao dịch trong kỳ.',centerLabel:'Khách hàng',filterKey:'sector',colorBy:sectorColor,legendLabel:'Lọc theo lĩnh vực',richTooltip:true})}
       <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo lĩnh vực khách hàng</h2><p>Sắp xếp giảm dần</p></div></div>
       ${paintRanking(sectorRevenueItems,key=>key,'revenue','','đơn',item=>sectorColor(item.key))}</section></div>` +
     `<div class="pair-grid">
       <section class="panel"><div class="panel-head"><div><h2>Top 10 khách hàng theo doanh thu</h2><p>Bấm tên để xem hồ sơ</p></div></div>
       ${paintRanking(top10,customerName,'revenue','customer-detail')}</section>
-      ${histogramChart(histogram,{title:'Phân bố tần suất mua hàng',caption:'Số đơn hợp lệ mỗi khách hàng trong kỳ'})}
+      ${histogramChart(histogram,{title:'Phân bố tần suất mua hàng',caption:'Số đơn hợp lệ mỗi khách hàng trong kỳ',interactive:true})}
     </div>` +
     repeatRateChart(cohort);
 }
 
+const behaviorStatusLabels={insufficient:'Chưa đủ dữ liệu',overdue:'Đã đến hạn mua',near:'Sắp đến hạn',on_track:'Trong chu kỳ'};
+const behaviorStatusTone={insufficient:'muted',overdue:'warn',near:'',on_track:''};
+const behaviorGroupOf=sku=>state.products.get(sku)?.category;
+function behaviorBucketLabel(lo,hi,fmt) { return (lo===0?'<':fmt(lo)+'–')+fmt(hi); }
+function behaviorNearDays() { return Number(screen('behavior').nearDays??14); }
+function behaviorCustomerRows(rows) {
+  const f=state.filters;
+  return purchaseBehaviorCustomerRows(rows,f.end,behaviorGroupOf,{minPurchaseDates:2,nearDays:behaviorNearDays()});
+}
+function productPairRanking(pairs) {
+  if (!pairs.length) return emptyTable('Chưa có đơn hàng nào mua từ hai sản phẩm trở lên.');
+  const max=Math.max(1,...pairs.map(p=>p.count));
+  return `<div class="ranking">${pairs.map(p=>`<div class="ranking-entry"><div><span>${html(p.pair)}</span><strong>${nf.format(p.count)} đơn · Support ${percent(p.support*100)}</strong></div>
+    <i aria-hidden="true" style="--length:${p.count*100/max}%"></i></div>`).join('')}</div>`;
+}
+function behaviorTableHeaders() {
+  return ['Mã khách hàng','Khách hàng','Lĩnh vực',['Số đơn',true],['Tổng giá trị mua',true],['Giá trị TB/đơn',true],'Lần mua gần nhất',
+    ['Chu kỳ mua TB',true],['Số ngày từ lần mua gần nhất',true],'Nhóm SP thường mua','Ngày mua tiếp theo (ước tính)','Trạng thái chu kỳ','Nhân viên phụ trách'];
+}
+function behaviorSortRows(customerRows) {
+  const tf=screen('behavior');
+  return customerRows.filter(c=>textMatch(tf.term,c.code,customerName(c.code))).sort((a,b)=>{
+    if (tf.sort==='revenue') return b.revenue-a.revenue;
+    if (tf.sort==='due') {
+      const da=a.cycle==null?-Infinity:a.daysSince-a.cycle, db=b.cycle==null?-Infinity:b.daysSince-b.cycle;
+      return db-da;
+    }
+    return b.orders-a.orders||b.revenue-a.revenue;
+  });
+}
+function behaviorTableData() {
+  const customerRows=behaviorSortRows(behaviorCustomerRows(analysisRows()));
+  return [behaviorTableHeaders().map(h=>Array.isArray(h)?h[0]:h),
+    ...customerRows.map(c=>[c.code,customerName(c.code),state.customers.get(c.code)?.sector??'',c.orders,c.revenue,Math.round(c.aov),
+      c.last,c.cycle??'',c.daysSince,c.mainGroup??'',c.nextDue??'',behaviorStatusLabels[c.status],ownerLabel(state.customers.get(c.code))])];
+}
 function renderBehavior() {
+  const tf=screen('behavior');
   const rows=analysisRows();
-  const metrics=measure(rows);
-  const ranked=aggregateBy(rows,row=>row.customer);
-  const repeat=ranked.filter(item=>item.count>=2).length;
-  const f=screen('behavior');
-  const sorted=[...ranked].sort((a,b)=>f.sort==='revenue'?b.revenue-a.revenue:b.count-a.count||b.revenue-a.revenue);
-  return filters()+metricStrip([['Khách hàng có giao dịch',nf.format(metrics.customers)],['Khách mua từ hai đơn',nf.format(repeat)],
-    ['Tỷ lệ mua lặp lại',percent(metrics.repeat)],['Giá trị trung bình mỗi đơn',...compactMoney(metrics.aov)]])+
-    `<div class="insight-grid"><section class="panel"><div class="panel-head"><div><h2>Tần suất mua hàng</h2><p>Khách hàng có nhiều đơn nhất trong kỳ.</p></div></div>
-      ${paintRanking([...ranked].sort((a,b)=>b.count-a.count),customerName,'count','customer-orders')}</section>
-      <section class="panel"><div class="panel-head"><div><h2>Cơ cấu mua lặp lại</h2><p>Trong số khách hàng đã mua trong kỳ.</p></div></div>
-      ${paintRanking([{key:'repeat',count:repeat},{key:'once',count:metrics.customers-repeat}],key=>key==='repeat'?'Từ hai đơn':'Một đơn','count')}
-      </section></div>`+
-    tableSection('Hành vi mua theo khách hàng','Chọn khách hàng để xem lịch sử giao dịch.',
-      ['Mã khách hàng','Khách hàng','Lĩnh vực',['Số đơn',true],['Giá trị mua',true],'Lần mua gần nhất','Mua lặp lại'],
-      sorted.map(item=>[cell(item.key),td(linkButton(customerName(item.key),'customer-orders',item.key)),cell(state.customers.get(item.key)?.sector),
-        numberCell(item.count),moneyCell(item.revenue),cell(dateLabel(item.last)),td(statusBadge(item.count>=2?'Có':'Một đơn',item.count>=2?'':'muted'))]),
-      inlineFilter('behavior','sort','Xếp hạng',[['','Số lượt mua'],['revenue','Giá trị mua']],f.sort),'behavior');
+  const orders=orderAggregates(rows,behaviorGroupOf);
+  const customerRows=behaviorCustomerRows(rows);
+  const customersTrading=customerRows.length;
+  const avgFrequency=customersTrading?orders.length/customersTrading:0;
+  const eligibleCycles=customerRows.filter(c=>c.cycle!=null).map(c=>c.cycle);
+  const avgCycle=eligibleCycles.length?eligibleCycles.reduce((s,c)=>s+c,0)/eligibleCycles.length:null;
+  const aov=orders.length?orders.reduce((s,o)=>s+o.revenue,0)/orders.length:0;
+  const avgSkuPerOrder=orders.length?orders.reduce((s,o)=>s+o.skuCount,0)/orders.length:0;
+  const dueList=customerRows.filter(c=>c.status==='near'||c.status==='overdue')
+    .sort((a,b)=>(b.daysSince-b.cycle)-(a.daysSince-a.cycle));
+  const multiGroupCount=customerRows.filter(c=>c.groupsCount>=2).length;
+  const multiGroupRate=customersTrading?multiGroupCount*100/customersTrading:0;
+
+  const cycleBuckets=niceBuckets(eligibleCycles,(lo,hi)=>behaviorBucketLabel(lo,hi,n=>nf.format(n))+' ngày');
+  const orderValueBuckets=niceBuckets(orders.map(o=>o.revenue),(lo,hi)=>behaviorBucketLabel(lo,hi,n=>compactMoney(n).join(' ')));
+  const pairs=productPairCounts(orders,10);
+
+  const weekdayLabels=['Th 2','Th 3','Th 4','Th 5','Th 6','Th 7','CN'];
+  const monthLabels=Array.from({length:12},(_,i)=>'Th'+(i+1));
+  const weekdayMonthGrid=weekdayLabels.map(()=>monthLabels.map(()=>0));
+  for (const order of orders) {
+    const d=new Date(order.date+'T00:00:00Z');
+    weekdayMonthGrid[(d.getUTCDay()+6)%7][d.getUTCMonth()]++;
+  }
+  const groupLabels=state.data.categories;
+  const sectorLabels=state.data.sectors;
+  const groupSectorGrid=groupLabels.map(()=>sectorLabels.map(()=>0));
+  for (const row of rows) {
+    const g=behaviorGroupOf(row.sku), s=state.customers.get(row.customer)?.sector;
+    const r=groupLabels.indexOf(g), c=sectorLabels.indexOf(s);
+    if (r<0||c<0) continue;
+    groupSectorGrid[r][c]+=valueOf(row);
+  }
+
+  const sorted=behaviorSortRows(customerRows);
+
+  return filters()+
+    `<p class="treemap-readout">Chu kỳ và ngày mua tiếp theo là số liệu ước tính từ lịch sử mua hàng, không phải dự báo AI đã được kiểm chứng.</p>`+
+    `<div class="kpi-grid" aria-label="Các chỉ số hành vi mua hàng B2B">
+      ${kpiCard('Tần suất mua hàng trung bình','repeat',one.format(avgFrequency),'đơn/khách')}
+      ${kpiCard('Chu kỳ mua hàng trung bình','calendar',avgCycle==null?'—':one.format(avgCycle),avgCycle==null?'':'ngày',undefined,undefined,avgCycle==null?'Chưa đủ dữ liệu':('Trong số '+nf.format(eligibleCycles.length)+' khách đủ điều kiện'))}
+      ${kpiCard('Giá trị trung bình mỗi đơn','money',...compactMoney(aov),showMoney(aov))}
+      ${kpiCard('Số mã hàng trung bình mỗi đơn','box',one.format(avgSkuPerOrder),'mã/đơn')}
+      ${kpiCard('Khách sắp/đã đến hạn mua tiếp theo','orders',nf.format(dueList.length),'khách',undefined,undefined,'Ngưỡng '+behaviorNearDays()+' ngày')}
+      ${kpiCard('Tỷ lệ khách mua từ 2+ nhóm sản phẩm','grid',percent(multiGroupRate),'')}
+    </div>`+
+    `<div class="pair-grid">${trendChart(rows,false,null,{groupKey:'behaviorTrendGroup',mode:'orders',allowWeek:true,allowDay:false,allowYear:false,title:'Xu hướng tần suất đặt hàng',zoomable:true})}
+      ${histogramChart(cycleBuckets,{title:'Phân bố chu kỳ mua hàng',caption:'Số khách hàng theo số ngày giữa hai lần mua liên tiếp (chỉ khách đủ dữ liệu)',interactive:true})}</div>`+
+    `<div class="pair-grid">${matrixHeatmapChart({title:'Thời điểm đặt hàng phổ biến',caption:'Số đơn hàng theo thứ trong tuần và tháng',
+        rowLabels:weekdayLabels,colLabels:monthLabels,valueFor:(r,c)=>weekdayMonthGrid[r][c],
+        tipFor:(r,c,v)=>weekdayLabels[r]+' · Tháng '+(c+1)+' · '+nf.format(v)+' đơn'})}
+      ${matrixHeatmapChart({title:'Nhu cầu nhóm sản phẩm theo lĩnh vực',caption:'Doanh số theo nhóm sản phẩm và lĩnh vực hoạt động của khách hàng',
+        rowLabels:groupLabels,colLabels:sectorLabels,valueFor:(r,c)=>groupSectorGrid[r][c],
+        tipFor:(r,c,v)=>groupLabels[r]+' · '+sectorLabels[c]+' · '+showMoney(v)})}</div>`+
+    `<div class="pair-grid">${histogramChart(orderValueBuckets,{title:'Phân bố giá trị đơn hàng',caption:'Số đơn hàng theo khoảng giá trị',interactive:true})}
+      <section class="panel"><div class="panel-head"><div><h2>Top 10 cặp sản phẩm thường mua cùng nhau</h2><p>Số đơn có cả hai sản phẩm · Support = số đơn có cặp / tổng số đơn</p></div></div>
+      ${productPairRanking(pairs)}</section></div>`+
+    `<div class="pair-grid">${behaviorScatterChart(customerRows,
+        {id:'orders',label:'Số đơn',value:c=>c.orders,format:nf.format},
+        {id:'aov',label:'Giá trị TB/đơn',value:c=>c.aov,format:n=>compactMoney(n).join(' ')})}
+      ${tableSection('Khách sắp hoặc đã đến hạn mua tiếp theo','Ngưỡng '+behaviorNearDays()+' ngày trước chu kỳ ước tính',
+        ['Khách hàng','Chu kỳ TB (ngày)','Số ngày từ lần mua gần nhất','Ngày mua tiếp theo','Trạng thái'],
+        dueList.map(c=>[td(linkButton(customerName(c.code),'customer-detail',c.code)),numberCell(c.cycle),numberCell(c.daysSince),
+          cell(dateLabel(c.nextDue)),td(statusBadge(behaviorStatusLabels[c.status],behaviorStatusTone[c.status]))]))}</div>`+
+    tableSection('Hành vi mua theo khách hàng','Bấm tên khách hàng để xem hồ sơ, RFM và cụm K-Means hiện có.',
+      behaviorTableHeaders(),
+      sorted.map(c=>[cell(c.code),td(linkButton(customerName(c.code),'customer-detail',c.code)),cell(state.customers.get(c.code)?.sector),
+        numberCell(c.orders),moneyCell(c.revenue),moneyCell(c.aov),cell(dateLabel(c.last)),
+        td(c.cycle==null?'—':nf.format(c.cycle)+' ngày','num'),numberCell(c.daysSince),cell(c.mainGroup||'—'),
+        cell(c.nextDue?dateLabel(c.nextDue):'—'),td(statusBadge(behaviorStatusLabels[c.status],behaviorStatusTone[c.status])),
+        cell(ownerLabel(state.customers.get(c.code)))]),
+      inlineSearch('behavior',tf.term??'','Tìm mã hoặc tên khách hàng')+
+      inlineFilter('behavior','sort','Sắp xếp theo',[['','Số đơn'],['revenue','Giá trị mua'],['due','Mức độ đến hạn']],tf.sort)+
+      inlineFilter('behavior','nearDays','Ngưỡng sắp đến hạn',[['7','7 ngày'],['14','14 ngày'],['30','30 ngày']],behaviorNearDays()),
+      'behavior',12,button('Xuất Excel','behavior-export'));
 }
 
 function rfmPeriodUi() {
@@ -2021,7 +2118,7 @@ function renderRfm() {
     <div class="pair-grid">
       ${donutChart(all,{mode:'items',groupBy:item=>item.segment,title:'Số lượng khách hàng theo phân khúc',
         caption:'Đếm theo mã khách hàng duy nhất',emptyMessage:'Chưa có khách hàng được phân tích.',centerLabel:'Khách hàng',
-        filterKey:'segment',colorBy:id=>byId(segments,'id',id).color,labelFor:id=>byId(segments,'id',id).label,legendLabel:'Lọc theo phân khúc'})}
+        filterKey:'segment',colorBy:id=>byId(segments,'id',id).color,labelFor:id=>byId(segments,'id',id).label,legendLabel:'Lọc theo phân khúc',richTooltip:true})}
       <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo phân khúc RFM</h2><p>Tổng giá trị M trong kỳ đánh giá · bấm để lọc</p></div></div>
       ${paintRanking(segmentRevenueItems,key=>byId(segments,'id',key).label,'revenue','rfm-segment-filter','đơn',item=>byId(segments,'id',item.key).color)}</section>
     </div>
@@ -2237,7 +2334,7 @@ function clusterResultsPanel() {
   return `<div class="pair-grid">
       ${donutChart(clusters,{mode:'sum',valueFor:c=>c.size,groupBy:c=>String(c.cluster),title:'Số lượng khách hàng theo cụm',
         caption:'Kích thước mỗi cụm K-Means',emptyMessage:'Chưa có cụm.',centerLabel:'Khách hàng',
-        filterKey:'none',colorBy:key=>clusterColor(+key),labelFor:key=>'Cụm '+key,legendLabel:'Các cụm'})}
+        filterKey:'none',colorBy:key=>clusterColor(+key),labelFor:key=>'Cụm '+key,legendLabel:'Các cụm',richTooltip:true})}
       <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo cụm</h2><p>Tổng giá trị M (doanh số hợp lệ trong kỳ) mỗi cụm</p></div></div>
       ${paintRanking(revenueItems,key=>'Cụm '+key,'revenue','','khách',item=>clusterColor(+item.key))}</section>
     </div>
@@ -2421,7 +2518,7 @@ function renderChurnRisk() {
         caption:(insufficientCount?nf.format(insufficientCount)+' khách chưa đủ dữ liệu, không tính vào '+nf.format(leveled.length)+' khách làm mẫu · ':'')+'Theo phạm vi đã lọc ở trên, không đổi theo bộ lọc danh sách',
         emptyMessage:'Chưa có khách hàng để phân tích.',centerLabel:'Khách hàng',
         colorBy:id=>byId(riskLevels,'id',id).color,labelFor:id=>byId(riskLevels,'id',id).label,
-        legendLabel:'Lọc theo mức rủi ro',clickAction:'risk-level-filter',isActive:id=>f.level===id})}
+        legendLabel:'Lọc theo mức rủi ro',clickAction:'risk-level-filter',isActive:id=>f.level===id,richTooltip:true})}
     </div>
     <section class="panel"><div class="panel-head"><div><h2>Tín hiệu cần theo dõi</h2>
       <p>Số đơn hoặc giá trị mua giảm trong 180 ngày gần nhất so với 180 ngày trước đó · chỉ mang tính tham khảo, không dùng để xếp mức</p></div></div>
@@ -2494,7 +2591,7 @@ async function ensureCustomerRfmLookup() {
     state.customerRfmLookup = null;
   } finally {
     state.customerRfmLoading = false;
-    if (state.page === 'customerAnalytics') renderMain();
+    if (state.page === 'customerAnalytics' || state.page === 'behavior') renderMain();
   }
 }
 async function loadRfm(id) {
@@ -2938,6 +3035,7 @@ document.addEventListener('click',event=>{
     'cluster-detail':()=>clusterDetail(key),'cluster-rename':()=>clusterRenameDialog(key),
     'cluster-compare':()=>void requestClusterCompare(state.clusterRun?.run?.id,screen('clusterCompare').with),
     'cluster-export':()=>void exportReport('xlsx',{key:'clusters',table:clusterTableData()}).catch(error=>notify(error.message)),
+    'behavior-export':()=>void exportReport('xlsx',{key:'behavior-customers',table:behaviorTableData()}).catch(error=>notify(error.message)),
     'report-export':()=>void exportReport(screen('reports').format??'xlsx',reportData()).catch(error=>notify(error.message))
   };
   actions[business]?.();
