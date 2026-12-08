@@ -100,3 +100,73 @@ function calculateChurnRisk(items, asOf, config = churnRiskDefaults) {
   }
   return result.sort((a,b) => a.code.localeCompare(b.code));
 }
+
+// Groups valid sales lines by order code. groupOf(sku) optionally resolves a product-group label per line.
+export function orderAggregates(rows, groupOf = () => undefined) {
+  const map = new Map();
+  for (const row of rows) {
+    if (!validSale(row)) continue;
+    let order = map.get(row.order);
+    if (!order) {
+      order = { code:row.order, date:row.date, customer:row.customer, revenue:0, skus:new Set(), groups:new Set() };
+      map.set(row.order, order);
+    }
+    order.revenue += rowValue(row);
+    order.skus.add(row.sku);
+    const group = groupOf(row.sku);
+    if (group) order.groups.add(group);
+  }
+  return [...map.values()].map(order => ({ ...order, skuCount:order.skus.size }));
+}
+
+// Top co-purchased SKU pairs across orders (each pair counted at most once per order).
+export function productPairCounts(orders, limit = 10) {
+  const totalOrders = orders.length;
+  const counts = new Map();
+  for (const order of orders) {
+    const skus = [...order.skus].sort();
+    for (let i = 0; i < skus.length; i++) {
+      for (let j = i + 1; j < skus.length; j++) {
+        const key = skus[i] + ' + ' + skus[j];
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  return [...counts].map(([pair, count]) => ({ pair, count, support: totalOrders ? count / totalOrders : 0 }))
+    .sort((a,b) => b.count - a.count || a.pair.localeCompare(b.pair))
+    .slice(0, limit);
+}
+
+// Per-customer purchasing-behavior summary: reuses calculateChurnRisk's median-gap cycle estimate
+// (with a lower minPurchaseDates so 2 distinct purchase dates already yield a cycle), then layers on
+// order count/revenue/AOV, product-group spread, and a next-purchase due-date/status estimate.
+const purchaseBehaviorDefaults = { minPurchaseDates:2, nearDays:14 };
+export function purchaseBehaviorCustomerRows(rows, asOf, groupOf = () => undefined, options = {}) {
+  const config = { ...purchaseBehaviorDefaults, ...options };
+  const risk = calculateChurnRisk(rows, asOf, { ...churnRiskDefaults, minPurchaseDates:config.minPurchaseDates });
+  const groupStats = new Map();
+  for (const row of rows) {
+    if (!validSale(row) || row.date > asOf) continue;
+    let groups = groupStats.get(row.customer);
+    if (!groups) { groups = new Map(); groupStats.set(row.customer, groups); }
+    const group = groupOf(row.sku) ?? 'Khác';
+    const bucket = groups.get(group) ?? { revenue:0, orders:new Set() };
+    bucket.revenue += rowValue(row);
+    bucket.orders.add(row.order);
+    groups.set(group, bucket);
+  }
+  return risk.map(item => {
+    const orders = item.orders;
+    const revenue = orders.reduce((s,o) => s + o.total, 0);
+    const ordersCount = orders.length;
+    const aov = ordersCount ? revenue / ordersCount : 0;
+    const groups = groupStats.get(item.code) ?? new Map();
+    const mainGroup = [...groups].sort((a,b) => b[1].revenue - a[1].revenue)[0]?.[0] ?? null;
+    const nextDue = item.cycle != null ? analyticsDate(analyticsDay(item.last) + item.cycle * dayInMs) : null;
+    const status = item.cycle == null ? 'insufficient' :
+      item.daysSince > item.cycle ? 'overdue' :
+      item.cycle - item.daysSince <= config.nearDays ? 'near' : 'on_track';
+    return { code:item.code, orders:ordersCount, revenue, aov, last:item.last, daysSince:item.daysSince,
+      cycle:item.cycle, nextDue, status, groupsCount:groups.size, mainGroup };
+  });
+}

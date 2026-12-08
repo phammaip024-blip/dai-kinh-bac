@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import worker from '../dist/server/index.js';
+import worker, { orderAggregates, productPairCounts, purchaseBehaviorCustomerRows } from '../dist/server/index.js';
 import { localDatabase } from '../backend/local-server.mjs';
 import { sampleCsv } from '../backend/demo-data.js';
 
@@ -868,4 +868,60 @@ assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM customer_directory
 assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM orders WHERE demo_batch=?').bind(clusterDemoBatchId).first()).n,0);
 await post('clusters/demo/clear',{},404);
 
-console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes, eight business modules and K-Means demo data generation.');
+const pbGroupOf=sku=>({'SKU-A':'Nhóm A','SKU-B':'Nhóm A','SKU-C':'Nhóm B'})[sku];
+
+const multiLineRows=[
+  {order:'O1',date:'2026-01-01',customer:'C1',sku:'SKU-A',qty:2,price:100,status:'completed'},
+  {order:'O1',date:'2026-01-01',customer:'C1',sku:'SKU-B',qty:1,price:300,status:'completed'},
+  {order:'O1',date:'2026-01-01',customer:'C1',sku:'SKU-C',qty:1,price:50,status:'completed'}
+];
+const multiLineOrders=orderAggregates(multiLineRows,pbGroupOf);
+assert.equal(multiLineOrders.length,1);
+assert.equal(multiLineOrders[0].skuCount,3);
+assert.equal(multiLineOrders[0].revenue,2*100+1*300+1*50);
+
+const onePurchase=purchaseBehaviorCustomerRows(multiLineRows,'2026-01-10',pbGroupOf,{minPurchaseDates:2});
+assert.equal(onePurchase.length,1);
+assert.equal(onePurchase[0].orders,1);
+assert.equal(onePurchase[0].revenue,550);
+assert.equal(onePurchase[0].cycle,null);
+assert.equal(onePurchase[0].status,'insufficient');
+
+const sameDayRows=[
+  {order:'O1',date:'2026-01-01',customer:'C2',sku:'SKU-A',qty:1,price:100,status:'completed'},
+  {order:'O2',date:'2026-01-01',customer:'C2',sku:'SKU-B',qty:1,price:200,status:'completed'}
+];
+const sameDay=purchaseBehaviorCustomerRows(sameDayRows,'2026-01-10',pbGroupOf,{minPurchaseDates:2});
+assert.equal(sameDay.length,1);
+assert.equal(sameDay[0].orders,2);
+assert.equal(sameDay[0].cycle,null);
+assert.equal(sameDay[0].status,'insufficient');
+
+const twoDatesRows=[
+  {order:'O1',date:'2026-01-01',customer:'C3',sku:'SKU-A',qty:1,price:100,status:'completed'},
+  {order:'O2',date:'2026-01-11',customer:'C3',sku:'SKU-A',qty:1,price:100,status:'completed'}
+];
+const twoDates=purchaseBehaviorCustomerRows(twoDatesRows,'2026-01-11',pbGroupOf,{minPurchaseDates:2,nearDays:14});
+assert.equal(twoDates[0].cycle,10);
+assert.equal(twoDates[0].daysSince,0);
+assert.equal(twoDates[0].nextDue,'2026-01-21');
+assert.equal(twoDates[0].status,'near');
+
+const overdue=purchaseBehaviorCustomerRows(twoDatesRows,'2026-02-01',pbGroupOf,{minPurchaseDates:2,nearDays:14});
+assert.equal(overdue[0].daysSince,21);
+assert.equal(overdue[0].cycle,10);
+assert.equal(overdue[0].nextDue,'2026-01-21');
+assert.equal(overdue[0].status,'overdue');
+
+const pairs=productPairCounts(multiLineOrders,10);
+assert.equal(pairs.length,3);
+assert.ok(pairs.every(p=>p.count===1&&Math.abs(p.support-1)<1e-9));
+assert.deepEqual(pairs.map(p=>p.pair).sort(),['SKU-A + SKU-B','SKU-A + SKU-C','SKU-B + SKU-C']);
+
+const canceledRows=[{order:'O9',date:'2026-01-01',customer:'C5',sku:'SKU-A',qty:1,price:100,status:'canceled'}];
+assert.deepEqual(orderAggregates(canceledRows,pbGroupOf),[]);
+assert.deepEqual(orderAggregates([],pbGroupOf),[]);
+assert.deepEqual(productPairCounts([],10),[]);
+assert.deepEqual(purchaseBehaviorCustomerRows([],'2026-01-01',pbGroupOf,{}),[]);
+
+console.log('Passed authentication, password recovery, logout, account lock, temporary-password workflow, role scopes, eight business modules, K-Means demo data generation and B2B purchasing-behavior formulas.');
