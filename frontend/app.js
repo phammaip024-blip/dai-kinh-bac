@@ -74,7 +74,7 @@ const navigation = {
   finance: {title:'Thanh toán và công nợ',heading:'Thanh toán và công nợ',caption:'Đối chiếu giá trị phải thu, khoản đã thanh toán và số dư theo đơn hàng.',icon:'money'},
   analytics: {title:'Phân tích doanh thu',heading:'Phân tích doanh thu',caption:'Theo dõi doanh thu, tốc độ tăng trưởng MoM/YoY và đóng góp theo chi nhánh.',icon:'grid'},
   productAnalytics: {title:'Phân tích sản phẩm',heading:'Phân tích sản phẩm',caption:'Theo dõi doanh thu và sản lượng theo nhóm, sản phẩm và mã hàng.',icon:'box'},
-  customerAnalytics: {title:'Phân tích khách hàng',heading:'Phân tích khách hàng',caption:'Theo dõi khách hàng mới, khách quay lại, lĩnh vực hoạt động và mức độ mua lặp lại.',icon:'users'},
+  customerAnalytics: {title:'Tổng quan khách hàng',heading:'Tổng quan khách hàng',caption:'Theo dõi khách hàng mới, khách quay lại, lĩnh vực hoạt động và mức độ mua lặp lại.',icon:'users'},
   churnRisk: {title:'Phân tích khách hàng thông minh',heading:'Phân tích khách hàng thông minh',caption:'Nhận diện khách hàng có nguy cơ rời bỏ và đề xuất chăm sóc theo chu kỳ mua hàng.',icon:'shield'},
   behavior: {title:'Hành vi mua hàng B2B',heading:'PHÂN TÍCH HÀNH VI MUA HÀNG B2B',caption:'Phân tích thói quen, chu kỳ, nhu cầu và đặc điểm mua hàng của khách hàng doanh nghiệp B2B.',icon:'repeat'},
   reports: {title:'Xem và xuất báo cáo',heading:'Xem và xuất báo cáo',caption:'Xem trước và tải dữ liệu theo bộ lọc và phạm vi được cấp.',icon:'download'},
@@ -84,7 +84,7 @@ const navigation = {
   overview: { title: 'Tổng quan', heading: 'Tổng quan kinh doanh', caption: 'Theo dõi doanh số, đơn hàng và hành vi mua hàng.', icon: 'grid' },
   orders: { title: 'Giao dịch bán hàng', heading: 'Giao dịch bán hàng', caption: 'Tra cứu đơn hàng và các dòng sản phẩm theo phạm vi được cấp.', icon: 'orders' },
   rfm: { title: 'Phân khúc RFM', heading: 'Phân khúc khách hàng RFM', caption: 'Nhận diện khách hàng trung thành, mới và có nguy cơ rời bỏ.', icon: 'users' },
-  clusters: { title: 'Phân cụm K-Means', heading: 'Phân cụm khách hàng K-Means', caption: 'Phân cụm khách hàng thật dựa trên RFM và thuộc tính B2B (ngành, khu vực, quy mô, nhóm sản phẩm).', icon: 'repeat' },
+  clusters: { title: 'Phân khúc khách hàng', heading: 'Phân khúc khách hàng', caption: 'Phân cụm khách hàng thật dựa trên RFM và thuộc tính B2B (ngành, khu vực, quy mô, nhóm sản phẩm).', icon: 'repeat' },
   import: { title: 'Nhập dữ liệu', heading: 'Nhập dữ liệu bán hàng', caption: 'Kiểm tra và lưu tệp bán hàng đã chuẩn hóa vào hệ thống demo.', icon: 'upload' },
   warehouseImport: { title: 'Nhập tồn đầu kỳ từ Excel', heading: 'Nhập tồn đầu kỳ từ Excel', caption: 'Tải file mẫu, kiểm tra và xác nhận import tồn kho ban đầu theo SKU.', icon: 'upload' }
 };
@@ -117,7 +117,7 @@ const riskLevels = [
   { id: 'insufficient', label: 'Chưa đủ dữ liệu', color: '#9aa3ad' }
 ];
 
-const state = { sectionOpen:new Set(), screens:{}, page: 'overview', data: null, filters: null, rfmDate: '', groupBy: 'month', revenueGroupBy: 'month', productGroupBy: 'month', productFilters: { group: '', product: '', sku: '', unit: '' }, customerGroupBy: 'month', customerRfmLookup: null, customerRfmLoading: false, rfmPeriodsData: new Map(), rfmPeriodsLoading: false, segment: '', orderPage: 1, rfmPage: 1, search: '', menu: false, upload: {}, whUpload: {} };
+const state = { sectionOpen:new Set(), screens:{}, page: 'overview', data: null, filters: null, rfmDate: '', groupBy: 'month', revenueGroupBy: 'month', productGroupBy: 'month', productFilters: { group: '', product: '', sku: '', unit: '' }, customerGroupBy: 'month', customerRfmLookup: null, customerRfmLoading: false, overviewClusterRun: null, overviewClusterLoading: false, rfmPeriodsData: new Map(), rfmPeriodsLoading: false, segment: '', orderPage: 1, rfmPage: 1, search: '', menu: false, upload: {}, whUpload: {} };
 
 async function api(path, options) {
   const response = await fetch(path, { credentials: 'same-origin', ...options });
@@ -157,6 +157,7 @@ function replacePage(page) {
   render();
   if (state.page==='rfm') { prepareRfmView(); void ensureRfmPeriodsData(); }
   if (state.page==='customerAnalytics' || state.page==='clusters' || state.page==='behavior') void ensureCustomerRfmLookup();
+  if (state.page==='customerAnalytics') void ensureOverviewClusterRun();
   main.focus({preventScroll:true});
   window.scrollTo(0,0);
 }
@@ -1823,6 +1824,7 @@ async function initialize() {
     render();
     if (state.page==='rfm') { prepareRfmView(); void ensureRfmPeriodsData(); }
     if (state.page==='customerAnalytics' || state.page==='clusters' || state.page==='behavior') void ensureCustomerRfmLookup();
+    if (state.page==='customerAnalytics') void ensureOverviewClusterRun();
   } catch (error) {
     main.innerHTML = `<div class="initial" role="alert">${html(error.message)} <button class="btn" type="button" id="try-again">Thử lại</button></div>`;
     document.querySelector('#try-again').addEventListener('click', () => {

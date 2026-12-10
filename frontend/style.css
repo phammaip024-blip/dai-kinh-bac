@@ -162,6 +162,9 @@ h1, h2, h3, p { margin: 0; }
 .kpi-amount { color: var(--ink); font-size: clamp(1.42rem, 2.2vw, 2.13rem); font-weight: 800; letter-spacing: -.055em; line-height: 1.15; margin: 8px 0 7px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .kpi-amount small { font-size: .51em; font-weight: 700; color: var(--muted); letter-spacing: -.02em; margin-left: 4px; }
 .kpi-delta { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: .75rem; min-height: 23px; }
+.kpi-grid-compact { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.kpi-clickable { display: block; width: 100%; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.kpi-clickable:hover, .kpi-clickable:focus-visible { box-shadow: 0 0 0 2px var(--brand-wash); outline: none; }
 .delta { border-radius: 5px; padding: 1px 5px; background: var(--positive-tint); color: var(--positive); font-weight: 750; white-space: nowrap; }
 .delta.down { color: #a4483d; background: #fceeea; }
 .delta.flat { color: var(--muted); background: #f3edf0; }

@@ -1890,6 +1890,92 @@ function purchaseFrequencyHistogram(rows) {
   for (const orders of ordersByCustomer.values()) buckets[Math.min(orders.size,6)-1].count++;
   return buckets;
 }
+const overviewSegmentCategoryMeta = [
+  ['vip','Khách hàng VIP','users'],
+  ['frequent','Khách hàng thường xuyên','repeat'],
+  ['at_risk','Khách hàng có nguy cơ rời bỏ','shield'],
+  ['low_activity','Khách hàng ít giao dịch','grid']
+];
+function segmentKpiCard(title,symbol,amount,caption,action,key='') {
+  return `<button type="button" class="kpi kpi-clickable" data-business="${html(action)}" data-key="${html(key)}">
+    <div class="kpi-top"><span class="kpi-icon">${icon(symbol)}</span>${html(title)}</div>
+    <p class="kpi-amount">${html(amount)}</p>
+    <div class="kpi-delta"><span>${html(caption)}</span></div>
+  </button>`;
+}
+// Gộp các cụm K-Means (lần chạy đã lưu gần nhất) theo category gợi ý từ suggestClusterLabel — mỗi khách
+// thuộc đúng 1 cụm nên không trùng lặp đếm giữa VIP/Thường xuyên/Nguy cơ rời bỏ/Ít giao dịch.
+function overviewSegmentBuckets() {
+  const data = state.overviewClusterRun;
+  const buckets = new Map(overviewSegmentCategoryMeta.map(([id]) => [id, { count: 0, clusterIds: [] }]));
+  if (data) {
+    const config = state.data.config;
+    for (const cluster of data.clusters) {
+      const suggestion = suggestClusterLabel(cluster, config);
+      const bucket = buckets.get(suggestion.category);
+      if (bucket) { bucket.count += cluster.size; bucket.clusterIds.push(cluster.cluster); }
+    }
+  }
+  return buckets;
+}
+function customerSegmentationPanel() {
+  const clusterRuns = state.data.clusterRuns ?? [];
+  if (!clusterRuns.length) {
+    return `<section class="panel"><div class="panel-head"><div><h2>Phân khúc khách hàng</h2>
+      <p>Chưa có kết quả phân khúc. Hãy chạy phân khúc ở trang Phân khúc khách hàng.</p></div></div></section>`;
+  }
+  const data = state.overviewClusterRun;
+  if (!data) {
+    return `<section class="panel"><div class="panel-head"><div><h2>Phân khúc khách hàng</h2>
+      <p>${state.overviewClusterLoading?'Đang tải kết quả phân khúc…':'Chưa tải được kết quả phân khúc đã lưu.'}</p></div></div></section>`;
+  }
+  const {run} = data;
+  const buckets = overviewSegmentBuckets();
+  const cards = overviewSegmentCategoryMeta.map(([id,label,symbol]) => {
+    const bucket = buckets.get(id);
+    const caption = bucket.clusterIds.length > 1 ? 'Gộp từ '+bucket.clusterIds.length+' cụm · Bấm để xem danh sách' :
+      bucket.clusterIds.length === 1 ? 'Bấm để xem danh sách' : 'Không có cụm phù hợp trong lần chạy này';
+    return segmentKpiCard(label,symbol,nf.format(bucket.count),caption,'overview-segment-detail',id);
+  }).join('');
+  return `<section class="panel"><div class="panel-head"><div><h2>Phân khúc khách hàng (theo kết quả đã lưu)</h2>
+      <p>Theo lần phân khúc lúc ${html(fullTimestamp(run.created))} · Kỳ phân tích ${dateLabel(run.start_date)} – ${dateLabel(run.end_date)} · Ngày đánh giá ${dateLabel(run.as_of)}
+      ${run.excluded_count?' · '+nf.format(run.excluded_count)+' khách hàng chưa đủ giao dịch để phân khúc, không tính vào các số dưới đây.':''}</p></div></div>
+    <div class="kpi-grid kpi-grid-compact">${cards}</div>
+  </section>`;
+}
+function overviewSegmentDetail(category) {
+  const data = state.overviewClusterRun;
+  if (!data) return;
+  const label = overviewSegmentCategoryMeta.find(([id])=>id===category)?.[1] ?? category;
+  const clusterIds = overviewSegmentBuckets().get(category)?.clusterIds ?? [];
+  const members = data.results.filter(r => clusterIds.includes(r.cluster));
+  openDialog(label, nf.format(members.length)+' khách hàng · Theo kết quả phân khúc lúc '+fullTimestamp(data.run.created),
+    members.length?gridTable(['Mã khách hàng','Tên khách hàng','Cụm','Ngành','Khu vực','Phụ trách'],
+      members.map(item => [cell(item.code),td(linkButton(item.name,'customer-detail',item.code)),
+        cell(clusterDisplayName(data.clusters.find(c=>c.cluster===item.cluster)??{cluster:item.cluster},state.data.config)),
+        cell(item.sector),cell(branchName(item.branch)),cell(ownerLabel(state.customers.get(item.code)))])):
+      emptyTable('Không có khách hàng nào thuộc nhóm này trong lần phân khúc hiện tại.'),
+    null,undefined,true);
+}
+// Khách hàng mới = lần mua hợp lệ đầu tiên thật (toàn bộ lịch sử, không chỉ kỳ lọc — qua firstPurchaseMap())
+// rơi vào đúng kỳ lọc hiện tại. Dùng lại đúng công thức này ở cả thẻ KPI và danh sách để số luôn khớp.
+function overviewNewCustomers(byCustomer,firstPurchase,f) {
+  return byCustomer
+    .map(c => ({ ...c, firstPurchase: firstPurchase.get(c.key) }))
+    .filter(c => c.firstPurchase && c.firstPurchase >= f.start && c.firstPurchase <= f.end);
+}
+function overviewNewCustomersDetail() {
+  const f = state.filters;
+  const validRows = scopedRows(f.start, f.end, false).filter(validSale);
+  const byCustomer = aggregateBy(validRows, row => row.customer);
+  const list = overviewNewCustomers(byCustomer, firstPurchaseMap(), f);
+  openDialog('Khách hàng mới', nf.format(list.length)+' khách hàng · Lần mua đầu tiên trong '+dateLabel(f.start)+' – '+dateLabel(f.end),
+    list.length?gridTable(['Mã khách hàng','Tên khách hàng','Lĩnh vực','Lần mua đầu tiên',['Doanh thu',true]],
+      list.map(c => [cell(c.key),td(linkButton(customerName(c.key),'customer-detail',c.key)),cell(state.customers.get(c.key)?.sector),
+        cell(dateLabel(c.firstPurchase)),moneyCell(c.revenue)])):
+      emptyTable('Chưa có khách hàng mới trong kỳ lọc.'),
+    null,undefined,true);
+}
 function renderCustomerAnalytics() {
   const f = state.filters;
   const rows = scopedRows(f.start, f.end, false);
@@ -1910,10 +1996,19 @@ function renderCustomerAnalytics() {
   const byCustomer = aggregateBy(validRows, row => row.customer);
   const top10 = [...byCustomer].sort((a,b)=>b.revenue-a.revenue).slice(0,10);
   const histogram = purchaseFrequencyHistogram(validRows);
+  const newCustomers = overviewNewCustomers(byCustomer, firstPurchase, f);
+  const repeatCustomers = byCustomer.filter(c=>c.count>=2).length;
+  const repeatRate = byCustomer.length ? repeatCustomers/byCustomer.length*100 : 0;
+  const transactionKpis = `<div class="kpi-grid kpi-grid-compact" aria-label="Các chỉ số tổng quan khách hàng">
+    ${kpiCard('Tổng số khách hàng giao dịch','users',nf.format(byCustomer.length),'khách','',undefined,undefined,false,byCustomer.length)}
+    ${segmentKpiCard('Khách hàng mới','users',nf.format(newCustomers.length),
+      newCustomers.length?'Lần mua đầu tiên trong kỳ · Bấm để xem danh sách':'Chưa có khách hàng mới trong kỳ','overview-new-detail')}
+    ${kpiCard('Tỷ lệ mua lại','repeat',percent(repeatRate),'','Khách có từ 2 đơn hợp lệ trở lên trong kỳ / tổng khách có đơn trong kỳ')}
+  </div>`;
 
   const sectorFilterChip = f.sector ? `<p class="chart-hint">Đang lọc theo lĩnh vực: <strong>${html(f.sector)}</strong>
     <button type="button" data-category="${html(f.sector)}" data-filter-key="sector" aria-label="Bỏ lọc theo lĩnh vực">${icon('close')}</button></p>` : '';
-  return filters() + sectorFilterChip +
+  return filters() + transactionKpis + customerSegmentationPanel() + sectorFilterChip +
     `<div class="pair-grid">${newReturningChart(cohort,'customerGroupBy',{toggleable:true})}${trendChart(validRows,false,null,{groupKey:'customerGroupBy',allowDay:true,allowWeek:true,allowYear:false,mode:'customers',zoomable:true,suggestGrouping:true})}</div>` +
     `<div class="pair-grid">${donutChart(validRows,{mode:'customers',groupBy:row=>state.customers.get(row.customer)?.sector||'Chưa phân loại',
       title:'Khách hàng theo lĩnh vực hoạt động',caption:'Đếm theo mã khách hàng duy nhất, chỉ khách có đơn trong kỳ lọc',
@@ -2161,6 +2256,35 @@ function prepareRfmView() {
 }
 
 const clusterAttrLabels={rfm:'RFM (Recency, Frequency, Monetary)',industry:'Ngành (lĩnh vực)',region:'Khu vực (chi nhánh Bắc/Nam)',companySize:'Quy mô doanh nghiệp',productGroup:'Nhóm sản phẩm nổi bật'};
+// Gợi ý tên nghiệp vụ cho một cụm K-Means dựa trên hồ sơ (avgR/avgF/avgM) của ĐÚNG lần chạy hiện tại,
+// áp lại công thức tính hạng của calculateRfm (shared/analytics.js) lên giá trị trung bình của cụm —
+// không ánh xạ cố định theo mã cụm, nên đổi K hay chạy lại không làm lệch tên nếu hồ sơ cụm tương tự.
+function clusterRfmTier(cluster,config) {
+  if (cluster.avgR==null||cluster.avgF==null||cluster.avgM==null) return null;
+  return {
+    rTier:5-config.recency.filter(t=>cluster.avgR>t).length,
+    fTier:1+config.frequency.filter(t=>cluster.avgF>=t).length,
+    mTier:1+config.monetary.filter(t=>cluster.avgM>=t).length
+  };
+}
+function suggestClusterLabel(cluster,config) {
+  const fallback='Cụm '+cluster.cluster;
+  const tier=clusterRfmTier(cluster,config);
+  if (!tier) return {category:'neutral',name:fallback,reason:'Không có đủ dữ liệu R/F/M trong cụm này để gợi ý tên nghiệp vụ.'};
+  const {rTier,fTier,mTier}=tier;
+  if (rTier<=2&&mTier>=3) return {category:'at_risk',name:'Khách hàng có nguy cơ rời bỏ',reason:'Từng mua có giá trị nhưng lần mua gần nhất đã lâu so với các cụm khác trong kỳ.'};
+  if (rTier>=4&&fTier>=4&&mTier>=4) return {category:'vip',name:'Khách hàng VIP',reason:'Mua gần đây, mua thường xuyên và tổng giá trị mua cao so với các cụm khác trong kỳ.'};
+  if (fTier>=3&&rTier>=3) return {category:'frequent',name:'Khách hàng thường xuyên',reason:'Mua lặp lại đều và lần mua gần nhất còn gần so với các cụm khác trong kỳ.'};
+  if (fTier<=2&&mTier<=2) return {category:'low_activity',name:'Khách hàng ít giao dịch',reason:'Tần suất và tổng giá trị mua đều thấp so với các cụm khác trong kỳ.'};
+  return {category:'neutral',name:fallback,reason:'Đặc điểm cụm chưa rõ rệt để gán nhãn nghiệp vụ — xem chỉ số chi tiết bên dưới.'};
+}
+function clusterDisplayName(cluster,config) {
+  return cluster.name||suggestClusterLabel(cluster,config).name;
+}
+function clusterInputsCaption(run) {
+  const labels=Object.keys(clusterAttrLabels).filter(key=>run.attributes?.[key]).map(key=>clusterAttrLabels[key]);
+  return labels.length?'Đầu vào phân cụm: '+labels.join(', ')+'.':'';
+}
 function clusterPeriodUi() {
   return {start:state.clusterStart,end:state.clusterEnd,asOf:state.clusterAsOf,branch:state.clusterBranch};
 }
@@ -2198,6 +2322,7 @@ async function runClusterSave() {
     installData(next.workspace,false);
     state.clusterRun={run:next.run,clusters:next.clusters,results:next.results};
     state.clusterCompareResult=null;
+    state.overviewClusterRun=null;
     notify('Đã lưu kết quả phân cụm K-Means.');
   } catch (issue) {
     state.clusterError=issue.message;
@@ -2322,8 +2447,10 @@ function clusterResultsPanel() {
   const data=state.clusterRun;
   if (!data) return '<p class="empty">Chưa có kết quả phân cụm. Hãy chọn kỳ, thuộc tính và bấm "Thực hiện phân cụm".</p>';
   const {run,clusters,results}=data;
+  const config=state.data.config;
+  const inputsCaption=clusterInputsCaption(run);
   const totalRevenue=clusters.reduce((sum,c)=>sum+c.revenue,0);
-  const revenueItems=clusters.map(c=>({key:String(c.cluster),revenue:c.revenue}));
+  const revenueItems=clusters.map(c=>({key:String(c.cluster),name:clusterDisplayName(c,config),revenue:c.revenue}));
   const axisOptions=clusterAxisOptions();
   const axisMap=new Map(axisOptions.map(([id,label,value,format])=>[id,{id,label,value,format}]));
   const f=screen('clusterResults');
@@ -2334,9 +2461,9 @@ function clusterResultsPanel() {
   return `<div class="pair-grid">
       ${donutChart(clusters,{mode:'sum',valueFor:c=>c.size,groupBy:c=>String(c.cluster),title:'Số lượng khách hàng theo cụm',
         caption:'Kích thước mỗi cụm K-Means',emptyMessage:'Chưa có cụm.',centerLabel:'Khách hàng',
-        filterKey:'none',colorBy:key=>clusterColor(+key),labelFor:key=>'Cụm '+key,legendLabel:'Các cụm',richTooltip:true})}
+        filterKey:'none',colorBy:key=>clusterColor(+key),labelFor:key=>clusterDisplayName(clusters.find(c=>String(c.cluster)===key)??{cluster:key},config),legendLabel:'Các cụm',richTooltip:true})}
       <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo cụm</h2><p>Tổng giá trị M (doanh số hợp lệ trong kỳ) mỗi cụm</p></div></div>
-      ${paintRanking(revenueItems,key=>'Cụm '+key,'revenue','','khách',item=>clusterColor(+item.key))}</section>
+      ${paintRanking(revenueItems,key=>revenueItems.find(item=>item.key===key)?.name??('Cụm '+key),'revenue','','khách',item=>clusterColor(+item.key))}</section>
     </div>
     <div class="pair-grid">
       ${clusterScatterChart(results,axisX,axisY,run.k)}
@@ -2346,16 +2473,22 @@ function clusterResultsPanel() {
         <p class="panel-caption">Biểu đồ dùng đúng dữ liệu R/F/M và khoảng cách tới trọng tâm đã tính — không dùng PCA trong bản này vì hai trục thật đã đủ để quan sát sự phân tách giữa các cụm với RFM và khoảng cách thật.</p>
       </section>
     </div>
-    <section class="panel"><h2>Phân bố ngành theo cụm</h2>${gridTable(['Ngành',...clusters.map(c=>'Cụm '+c.cluster)],industryRows)}</section>
-    <section class="panel"><h2>Phân bố khu vực theo cụm</h2>${gridTable(['Khu vực',...clusters.map(c=>'Cụm '+c.cluster)],regionRows)}</section>
-    <section class="panel cluster-profiles"><div class="panel-head"><div><h2>Hồ sơ từng cụm</h2><p>Tổng doanh thu đang xem: ${showMoney(totalRevenue)}</p></div></div>
-      <div class="cluster-card-grid">${clusters.map(c=>`<article class="panel cluster-card">
+    <section class="panel"><h2>Phân bố ngành theo cụm</h2>${gridTable(['Ngành',...clusters.map(c=>clusterDisplayName(c,config))],industryRows)}</section>
+    <section class="panel"><h2>Phân bố khu vực theo cụm</h2>${gridTable(['Khu vực',...clusters.map(c=>clusterDisplayName(c,config))],regionRows)}</section>
+    <section class="panel cluster-profiles"><div class="panel-head"><div><h2>Hồ sơ từng cụm</h2>
+      <p>Tổng doanh thu đang xem: ${showMoney(totalRevenue)}${inputsCaption?' · '+html(inputsCaption):''}</p></div></div>
+      <div class="cluster-card-grid">${clusters.map(c=>{
+        const suggestion=suggestClusterLabel(c,config);
+        const hasManualName=!!c.name;
+        return `<article class="panel cluster-card">
         <div class="cluster-card-head"><i class="swatch" style="background:${clusterColor(c.cluster)}"></i>
-          <strong>${html(c.name||('Cụm '+c.cluster))}</strong>${statusBadge(nf.format(c.size)+' khách hàng')}</div>
+          <strong>${html(hasManualName?c.name:suggestion.name)}</strong>${statusBadge(nf.format(c.size)+' khách hàng')}</div>
+        ${!hasManualName?`<p class="panel-caption">Tên gợi ý theo hồ sơ cụm — ${html(suggestion.reason)}</p>`:''}
         <p>${html(c.description||'')}</p>
         <p class="cluster-explanation">${html(c.explanation)}</p>
         <div class="row-actions">${button('Xem danh sách khách hàng','cluster-detail',String(c.cluster))}${isManager()?button('Đặt tên cụm','cluster-rename',String(c.cluster)):''}</div>
-      </article>`).join('')}</div>
+      </article>`;
+      }).join('')}</div>
     </section>
     <section class="panel"><div class="panel-head"><div><h2>So sánh với một lần phân cụm khác</h2><p>Xem khách hàng đổi cụm giữa hai lần chạy</p></div></div>
       ${inlineFilter('clusterCompare','with','So sánh với',[['','Chọn lần phân cụm'],...state.data.clusterRuns.filter(item=>item.id!==run.id).map(item=>[item.id,dateLabel(item.created)+' · K='+item.k])],screen('clusterCompare').with)}
@@ -2376,7 +2509,7 @@ function clusterCrossReferencePanel() {
   })]);
   return `<section class="panel"><div class="panel-head"><div><h2>Đối chiếu Phân khúc RFM với Cụm K-Means</h2>
     <p>Số khách hàng theo từng phân khúc RFM trong mỗi cụm — giúp thấy khách cùng phân khúc RFM nhưng khác cụm do khác biệt ngành/khu vực/quy mô/nhóm sản phẩm.</p></div></div>
-    ${gridTable(['Phân khúc RFM',...clusters.map(c=>'Cụm '+c.cluster)],rows)}</section>`;
+    ${gridTable(['Phân khúc RFM',...clusters.map(c=>clusterDisplayName(c,state.data.config))],rows)}</section>`;
 }
 function renderClusters() {
   return clusterDemoStatusCard()+clusterTools()+clusterScanPanel()+clusterMetricsPanel()+clusterResultsPanel()+clusterCrossReferencePanel()+
@@ -2390,7 +2523,7 @@ function clusterDetail(clusterIndexText) {
   const clusterIndex=+clusterIndexText;
   const summary=data.clusters.find(c=>c.cluster===clusterIndex);
   const members=data.results.filter(r=>r.cluster===clusterIndex);
-  openDialog((summary.name||('Cụm '+clusterIndex)),nf.format(summary.size)+' khách hàng · '+percent(summary.revenueShare*100)+' doanh thu',
+  openDialog(clusterDisplayName(summary,state.data.config),nf.format(summary.size)+' khách hàng · '+percent(summary.revenueShare*100)+' doanh thu',
     metricStrip([['Khách hàng',nf.format(summary.size)],['Doanh thu',...compactMoney(summary.revenue)],
       ['Recency TB',summary.avgR==null?'—':nf.format(Math.round(summary.avgR))+' ngày'],['Frequency TB',summary.avgF==null?'—':one.format(summary.avgF)+' đơn'],
       ['Monetary TB',summary.avgM==null?'—':showMoney(Math.round(summary.avgM))]])+
@@ -2407,7 +2540,7 @@ function clusterRenameDialog(clusterIndexText) {
   const clusterIndex=+clusterIndexText;
   const summary=data.clusters.find(c=>c.cluster===clusterIndex);
   openDialog('Đặt tên cụm '+clusterIndex,summary.explanation,
-    formField('name','Tên cụm',summary.name||'',{required:true,wide:true,placeholder:'Ví dụ: Khách hàng tiềm năng cao'})+
+    formField('name','Tên cụm',clusterDisplayName(summary,state.data.config),{required:true,wide:true,placeholder:'Ví dụ: Khách hàng tiềm năng cao'})+
     formField('description','Mô tả / diễn giải',summary.description||'',{type:'textarea',wide:true}),
     form=>saveClusterLabelText(data.run.id,clusterIndex,formValue(form,'name'),formValue(form,'description')),'Lưu tên cụm');
 }
@@ -2592,6 +2725,23 @@ async function ensureCustomerRfmLookup() {
   } finally {
     state.customerRfmLoading = false;
     if (state.page === 'customerAnalytics' || state.page === 'behavior') renderMain();
+  }
+}
+// Tải lần chạy K-Means đã lưu gần nhất (độc lập với state.clusterRun của trang Phân khúc khách hàng) để
+// trang Tổng quan khách hàng hiển thị số lượng VIP/Thường xuyên/Nguy cơ rời bỏ/Ít giao dịch theo "kết quả
+// phân khúc đã lưu gần nhất", không tự chạy lại K-Means.
+async function ensureOverviewClusterRun() {
+  if (!state.data?.profile?.canAnalyze || state.overviewClusterRun || state.overviewClusterLoading) return;
+  const latestId = state.data.clusterRuns?.[0]?.id;
+  if (!latestId) return;
+  state.overviewClusterLoading = true;
+  try {
+    state.overviewClusterRun = await api('/api/clusters/run?id=' + encodeURIComponent(latestId));
+  } catch {
+    state.overviewClusterRun = null;
+  } finally {
+    state.overviewClusterLoading = false;
+    if (state.page === 'customerAnalytics') renderMain();
   }
 }
 async function loadRfm(id) {
@@ -3033,6 +3183,7 @@ document.addEventListener('click',event=>{
     'run-cluster-scan':()=>void runClusterScan(),'run-cluster':()=>void runClusterSave(),
     'cluster-demo-generate':()=>clusterDemoGenerateDialog(),'cluster-demo-clear':()=>clusterDemoClearDialog(),
     'cluster-detail':()=>clusterDetail(key),'cluster-rename':()=>clusterRenameDialog(key),
+    'overview-segment-detail':()=>overviewSegmentDetail(key),'overview-new-detail':()=>overviewNewCustomersDetail(),
     'cluster-compare':()=>void requestClusterCompare(state.clusterRun?.run?.id,screen('clusterCompare').with),
     'cluster-export':()=>void exportReport('xlsx',{key:'clusters',table:clusterTableData()}).catch(error=>notify(error.message)),
     'behavior-export':()=>void exportReport('xlsx',{key:'behavior-customers',table:behaviorTableData()}).catch(error=>notify(error.message)),
