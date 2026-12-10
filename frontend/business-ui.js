@@ -1662,6 +1662,18 @@ function aggregateBy(rows,key) {
   }
   return [...map.values()].map(item=>({...item,count:item.orders.size})).sort((a,b)=>b.revenue-a.revenue||b.count-a.count);
 }
+// Công thức dùng chung cho mọi màn hình: khách mua lặp lại = khách có từ 2 mã đơn hàng hợp lệ trở lên trong kỳ.
+// byCustomer phải đến từ aggregateBy(rows, row=>row.customer) trên cùng tập rows đã lọc hợp lệ + theo kỳ/bộ lọc
+// đang xem, để số liệu khớp giữa Tổng quan khách hàng và Phân tích hành vi mua hàng B2B khi dùng cùng bộ lọc.
+function repeatStatsFromCustomers(byCustomer) {
+  const total=byCustomer.length;
+  const repeat=byCustomer.filter(c=>c.count>=2).length;
+  return {total,oneTime:total-repeat,repeat,rate:total?repeat/total*100:0};
+}
+function repeatPurchaseStats(rows) {
+  return repeatStatsFromCustomers(aggregateBy(rows,row=>row.customer));
+}
+const repeatRateFormula='Tỷ lệ mua lặp lại (%) = (Số khách hàng có từ 2 đơn hàng hợp lệ trở lên trong kỳ ÷ Tổng số khách hàng có ít nhất 1 đơn hàng hợp lệ trong kỳ) × 100. Không tính đơn bị hủy hoặc không hợp lệ.';
 function paintRanking(items,identify,field='revenue',click='',unit='đơn',colorBy) {
   const source=items.slice(0,6);
   const max=Math.max(1,...source.map(item=>item[field]));
@@ -1976,6 +1988,23 @@ function overviewNewCustomersDetail() {
       emptyTable('Chưa có khách hàng mới trong kỳ lọc.'),
     null,undefined,true);
 }
+// Thẻ KPI riêng cho Tỷ lệ mua lại (không dùng kpiCard chung): cần hiển thị đồng thời số đếm (x/y khách),
+// mức thay đổi so với kỳ trước (điểm phần trăm) và liên kết sang phân tích chi tiết ở trang Hành vi mua hàng B2B —
+// nhiều hơn 1 dòng footer mà kpiCard hỗ trợ. Công thức và cách đếm giống hệt trang B2B (repeatPurchaseStats).
+function repeatRateCard(current, previous, interval) {
+  const hasData = current.total > 0;
+  const delta = previous && previous.total ? current.rate - previous.rate : null;
+  const tone = delta === null || delta === 0 ? 'flat' : delta < 0 ? 'down' : '';
+  const signed = delta === null ? '—' : (delta > 0 ? '+' : delta < 0 ? '−' : '') + one.format(Math.abs(delta)) + ' đpt';
+  const range = interval ? 'Kỳ trước: ' + dateLabel(interval[0]) + ' – ' + dateLabel(interval[1]) : '';
+  return `<article class="kpi">
+    <div class="kpi-top"><span class="kpi-icon">${icon('repeat')}</span>Tỷ lệ mua lại</div>
+    <p class="kpi-amount" title="${html(repeatRateFormula)}">${hasData ? percent(current.rate) : '—'}</p>
+    <div class="kpi-delta"><span>${hasData ? nf.format(current.repeat) + '/' + nf.format(current.total) + ' khách mua lặp lại' : 'Chưa có khách hàng giao dịch trong kỳ'}</span></div>
+    ${hasData ? `<div class="kpi-delta" title="${html(range)}"><span class="delta ${tone}">${signed}</span><span>${delta === null ? 'Chưa đủ dữ liệu so sánh' : 'so với kỳ trước'}</span></div>` : ''}
+    <a class="kpi-link" href="#behavior" data-nav="behavior">Xem phân tích chi tiết →</a>
+  </article>`;
+}
 function renderCustomerAnalytics() {
   const f = state.filters;
   const rows = scopedRows(f.start, f.end, false);
@@ -1997,13 +2026,14 @@ function renderCustomerAnalytics() {
   const top10 = [...byCustomer].sort((a,b)=>b.revenue-a.revenue).slice(0,10);
   const histogram = purchaseFrequencyHistogram(validRows);
   const newCustomers = overviewNewCustomers(byCustomer, firstPurchase, f);
-  const repeatCustomers = byCustomer.filter(c=>c.count>=2).length;
-  const repeatRate = byCustomer.length ? repeatCustomers/byCustomer.length*100 : 0;
+  const repeatStats = repeatStatsFromCustomers(byCustomer);
+  const repeatInterval = previousDates(f);
+  const repeatPrevStats = repeatInterval ? repeatPurchaseStats(scopedRows(...repeatInterval, false).filter(validSale)) : null;
   const transactionKpis = `<div class="kpi-grid kpi-grid-compact" aria-label="Các chỉ số tổng quan khách hàng">
     ${kpiCard('Tổng số khách hàng giao dịch','users',nf.format(byCustomer.length),'khách','',undefined,undefined,false,byCustomer.length)}
     ${segmentKpiCard('Khách hàng mới','users',nf.format(newCustomers.length),
       newCustomers.length?'Lần mua đầu tiên trong kỳ · Bấm để xem danh sách':'Chưa có khách hàng mới trong kỳ','overview-new-detail')}
-    ${kpiCard('Tỷ lệ mua lại','repeat',percent(repeatRate),'','Khách có từ 2 đơn hợp lệ trở lên trong kỳ / tổng khách có đơn trong kỳ')}
+    ${repeatRateCard(repeatStats, repeatPrevStats, repeatInterval)}
   </div>`;
 
   const sectorFilterChip = f.sector ? `<p class="chart-hint">Đang lọc theo lĩnh vực: <strong>${html(f.sector)}</strong>
@@ -2019,8 +2049,7 @@ function renderCustomerAnalytics() {
       <section class="panel"><div class="panel-head"><div><h2>Top 10 khách hàng theo doanh thu</h2><p>Bấm tên để xem hồ sơ</p></div></div>
       ${paintRanking(top10,customerName,'revenue','customer-detail')}</section>
       ${histogramChart(histogram,{title:'Phân bố tần suất mua hàng',caption:'Số đơn hợp lệ mỗi khách hàng trong kỳ',interactive:true})}
-    </div>` +
-    repeatRateChart(cohort);
+    </div>`;
 }
 
 const behaviorStatusLabels={insufficient:'Chưa đủ dữ liệu',overdue:'Đã đến hạn mua',near:'Sắp đến hạn',on_track:'Trong chu kỳ'};
@@ -2059,8 +2088,89 @@ function behaviorTableData() {
     ...customerRows.map(c=>[c.code,customerName(c.code),state.customers.get(c.code)?.sector??'',c.orders,c.revenue,Math.round(c.aov),
       c.last,c.cycle??'',c.daysSince,c.mainGroup??'',c.nextDue??'',behaviorStatusLabels[c.status],ownerLabel(state.customers.get(c.code))])];
 }
+// Ba tiêu chí B2B dùng cho biểu đồ "Tỷ lệ mua lặp lại theo đặc điểm B2B" (mục 4.4). Khách thiếu thuộc tính
+// được gộp vào nhóm "Chưa xác định", không loại bỏ khỏi biểu đồ.
+const behaviorRepeatDims={
+  sector:{label:'Ngành nghề',axisLabel:'Ngành nghề kinh doanh',groupOf:code=>state.customers.get(code)?.sector||'Chưa xác định'},
+  companySize:{label:'Quy mô',axisLabel:'Quy mô doanh nghiệp',groupOf:code=>{
+    const size=state.customers.get(code)?.company_size;
+    return size?(byId(state.data.companySizes,'code',size)?.name??size):'Chưa xác định';
+  }},
+  branch:{label:'Khu vực',axisLabel:'Khu vực địa lý',groupOf:code=>{
+    const branch=state.customers.get(code)?.branch;
+    return branch?branchName(branch):'Chưa xác định';
+  }}
+};
+function repeatByGroup(byCustomer,groupOf) {
+  const map=new Map();
+  for (const c of byCustomer) {
+    const g=groupOf(c.key)||'Chưa xác định';
+    const bucket=map.get(g)??{name:g,total:0,repeat:0};
+    bucket.total++;
+    if (c.count>=2) bucket.repeat++;
+    map.set(g,bucket);
+  }
+  return [...map.values()].map(b=>({...b,rate:b.total?b.repeat/b.total*100:0})).sort((a,b)=>b.total-a.total);
+}
+function behaviorRepeatGroupChart(byCustomer) {
+  const dimKey=behaviorRepeatDims[state.behaviorRepeatDim]?state.behaviorRepeatDim:'sector';
+  const dim=behaviorRepeatDims[dimKey];
+  const groups=repeatByGroup(byCustomer,dim.groupOf);
+  const max=Math.max(1,...groups.map(g=>g.rate));
+  const bars=groups.map(g=>{
+    const tip=g.name+' · '+nf.format(g.repeat)+'/'+nf.format(g.total)+' khách mua lặp lại · '+percent(g.rate);
+    return `<button type="button" class="ranking-entry repeat-group-bar" data-business="behavior-repeat-group-detail" data-key="${html(dimKey+'::'+g.name)}" title="${html(tip)}">
+      <div><span>${html(g.name)}</span><strong>${percent(g.rate)}</strong></div>
+      <i aria-hidden="true" style="--length:${g.rate*100/max}%"></i>
+      <small class="ranking-sub">${nf.format(g.repeat)}/${nf.format(g.total)} khách mua lặp lại</small>
+    </button>`;
+  }).join('');
+  return `<section class="panel"><div class="panel-head"><div><h2>Tỷ lệ mua lặp lại theo đặc điểm B2B</h2>
+      <p>Tính trên số khách hàng có giao dịch của từng nhóm · Bấm vào một nhóm để xem danh sách khách hàng</p></div>
+      <div class="period-tabs" aria-label="Tiêu chí phân tích">${Object.entries(behaviorRepeatDims).map(([id,d])=>
+        `<button type="button" data-group="${id}" data-group-key="behaviorRepeatDim" aria-pressed="${dimKey===id}">${html(d.label)}</button>`).join('')}</div>
+    </div>
+    ${groups.length?`<div class="ranking">${bars}</div>`:emptyTable('Chưa có khách hàng giao dịch trong kỳ.')}
+    </section>`;
+}
+function behaviorRepeatDetailHeaders() {
+  return ['Mã khách hàng','Tên doanh nghiệp','Ngành nghề','Quy mô DN','Khu vực',['Số lần mua',true],['Tổng giá trị mua',true],'Lần mua gần nhất','Nhóm hành vi','Thao tác'];
+}
+function behaviorRepeatGroupLabel(count) { return count>=2?'Mua từ 2 lần trở lên':'Mua một lần'; }
+function behaviorCustomerDetailRow(c) {
+  const info=state.customers.get(c.key);
+  return [cell(c.key),td(linkButton(customerName(c.key),'customer-detail',c.key)),cell(info?.sector),
+    cell(info?.company_size?byId(state.data.companySizes,'code',info.company_size)?.name??info.company_size:'Chưa cập nhật'),
+    cell(info?.branch?branchName(info.branch):'Chưa xác định'),numberCell(c.count),moneyCell(c.revenue),cell(dateLabel(c.last)),
+    td(statusBadge(behaviorRepeatGroupLabel(c.count),c.count>=2?'':'muted')),
+    actionCell(button('Xem hồ sơ khách hàng','customer-detail',c.key),button('Xem lịch sử mua hàng','customer-orders',c.key,true))];
+}
+function behaviorRepeatDetail(groupKey) {
+  const rows=analysisRows();
+  const byCustomer=aggregateBy(rows,row=>row.customer);
+  const label=groupKey==='repeat'?'Mua từ 2 lần trở lên':'Mua một lần';
+  const members=byCustomer.filter(c=>(c.count>=2)===(groupKey==='repeat'));
+  openDialog(label,nf.format(members.length)+' khách hàng · '+dateLabel(state.filters.start)+' – '+dateLabel(state.filters.end),
+    members.length?gridTable(behaviorRepeatDetailHeaders(),members.map(behaviorCustomerDetailRow)):
+      emptyTable('Không có khách hàng thuộc nhóm này trong kỳ lọc.'),
+    null,undefined,true);
+}
+function behaviorRepeatGroupDetail(compositeKey) {
+  const sep=compositeKey.indexOf('::');
+  const dimKey=compositeKey.slice(0,sep), name=compositeKey.slice(sep+2);
+  const dim=behaviorRepeatDims[dimKey];
+  if (!dim) return;
+  const rows=analysisRows();
+  const byCustomer=aggregateBy(rows,row=>row.customer);
+  const members=byCustomer.filter(c=>(dim.groupOf(c.key)||'Chưa xác định')===name);
+  openDialog(dim.axisLabel+': '+name,nf.format(members.length)+' khách hàng · '+dateLabel(state.filters.start)+' – '+dateLabel(state.filters.end),
+    members.length?gridTable(behaviorRepeatDetailHeaders(),members.map(behaviorCustomerDetailRow)):
+      emptyTable('Không có khách hàng thuộc nhóm này trong kỳ lọc.'),
+    null,undefined,true);
+}
 function renderBehavior() {
   const tf=screen('behavior');
+  const f=state.filters;
   const rows=analysisRows();
   const orders=orderAggregates(rows,behaviorGroupOf);
   const customerRows=behaviorCustomerRows(rows);
@@ -2098,6 +2208,30 @@ function renderBehavior() {
 
   const sorted=behaviorSortRows(customerRows);
 
+  const byCustomer=aggregateBy(rows,row=>row.customer);
+  const repeatStats=repeatStatsFromCustomers(byCustomer);
+  const repeatInterval=previousDates(f);
+  const repeatPrevStats=repeatInterval?repeatPurchaseStats(scopedRows(...repeatInterval).filter(validSale)):null;
+  const repeatDelta=repeatStats.total&&repeatPrevStats&&repeatPrevStats.total?repeatStats.rate-repeatPrevStats.rate:null;
+  const repeatRange=repeatInterval?'Kỳ trước: '+dateLabel(repeatInterval[0])+' – '+dateLabel(repeatInterval[1]):'';
+  const repeatTrendBuckets=customerCohortBuckets(rows,f,state.behaviorRepeatGroupBy,firstPurchaseMap());
+  const repeatGroupMap=new Map(byCustomer.map(c=>[c.key,c.count>=2?'repeat':'onetime']));
+  const repeatZone=`<section class="panel"><div class="panel-head"><div><h2>Phân tích tỷ lệ mua lặp lại</h2>
+      <p>Đếm theo mã khách hàng và mã đơn hàng hợp lệ trong kỳ lọc hiện tại, không gồm đơn bị hủy hoặc không hợp lệ.</p></div></div></section>`+
+    `<div class="kpi-grid kpi-grid-compact" aria-label="Chỉ số tỷ lệ mua lặp lại">
+      ${kpiCard('Khách hàng phát sinh giao dịch','users',nf.format(repeatStats.total),'khách')}
+      ${kpiCard('Khách hàng chỉ mua một lần','users',nf.format(repeatStats.oneTime),'khách')}
+      ${kpiCard('Khách hàng mua từ hai lần trở lên','repeat',nf.format(repeatStats.repeat),'khách')}
+      ${kpiCard('Tỷ lệ mua lặp lại','repeat',repeatStats.total?percent(repeatStats.rate):'—','',repeatRateFormula,repeatDelta,repeatRange,true)}
+    </div>`+
+    `<div class="pair-grid">${repeatRateChart(repeatTrendBuckets,'behaviorRepeatGroupBy')}
+      ${donutChart(rows,{mode:'customers',groupBy:row=>repeatGroupMap.get(row.customer),
+        title:'Cơ cấu khách hàng theo số lần mua',caption:'Số khách hàng và tỷ trọng theo số lần mua hợp lệ trong kỳ',
+        emptyMessage:'Chưa có khách hàng giao dịch trong kỳ.',centerLabel:'Khách hàng',
+        colorBy:key=>key==='repeat'?'var(--brand)':'#9aa3ad',labelFor:key=>key==='repeat'?'Mua từ 2 lần trở lên':'Mua một lần',
+        legendLabel:'Chọn nhóm để xem danh sách khách hàng',filterKey:'none',clickAction:'behavior-repeat-detail',richTooltip:true})}</div>`+
+    behaviorRepeatGroupChart(byCustomer);
+
   return filters()+
     `<p class="treemap-readout">Chu kỳ và ngày mua tiếp theo là số liệu ước tính từ lịch sử mua hàng, không phải dự báo AI đã được kiểm chứng.</p>`+
     `<div class="kpi-grid" aria-label="Các chỉ số hành vi mua hàng B2B">
@@ -2108,6 +2242,7 @@ function renderBehavior() {
       ${kpiCard('Khách sắp/đã đến hạn mua tiếp theo','orders',nf.format(dueList.length),'khách',undefined,undefined,'Ngưỡng '+behaviorNearDays()+' ngày')}
       ${kpiCard('Tỷ lệ khách mua từ 2+ nhóm sản phẩm','grid',percent(multiGroupRate),'')}
     </div>`+
+    repeatZone+
     `<div class="pair-grid">${trendChart(rows,false,null,{groupKey:'behaviorTrendGroup',mode:'orders',allowWeek:true,allowDay:false,allowYear:false,title:'Xu hướng tần suất đặt hàng',zoomable:true})}
       ${histogramChart(cycleBuckets,{title:'Phân bố chu kỳ mua hàng',caption:'Số khách hàng theo số ngày giữa hai lần mua liên tiếp (chỉ khách đủ dữ liệu)',interactive:true})}</div>`+
     `<div class="pair-grid">${matrixHeatmapChart({title:'Thời điểm đặt hàng phổ biến',caption:'Số đơn hàng theo thứ trong tuần và tháng',
@@ -3187,6 +3322,7 @@ document.addEventListener('click',event=>{
     'cluster-compare':()=>void requestClusterCompare(state.clusterRun?.run?.id,screen('clusterCompare').with),
     'cluster-export':()=>void exportReport('xlsx',{key:'clusters',table:clusterTableData()}).catch(error=>notify(error.message)),
     'behavior-export':()=>void exportReport('xlsx',{key:'behavior-customers',table:behaviorTableData()}).catch(error=>notify(error.message)),
+    'behavior-repeat-detail':()=>behaviorRepeatDetail(key),'behavior-repeat-group-detail':()=>behaviorRepeatGroupDetail(key),
     'report-export':()=>void exportReport(screen('reports').format??'xlsx',reportData()).catch(error=>notify(error.message))
   };
   actions[business]?.();

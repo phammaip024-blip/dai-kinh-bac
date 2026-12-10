@@ -165,6 +165,11 @@ h1, h2, h3, p { margin: 0; }
 .kpi-grid-compact { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 .kpi-clickable { display: block; width: 100%; text-align: left; cursor: pointer; font: inherit; color: inherit; }
 .kpi-clickable:hover, .kpi-clickable:focus-visible { box-shadow: 0 0 0 2px var(--brand-wash); outline: none; }
+.kpi-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; font-size: .78rem; font-weight: 700; color: var(--brand-strong); text-decoration: none; }
+.kpi-link:hover, .kpi-link:focus-visible { text-decoration: underline; }
+.ranking-entry.repeat-group-bar { border: 0; background: transparent; padding: 0; width: 100%; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.ranking-entry.repeat-group-bar:hover strong, .ranking-entry.repeat-group-bar:focus-visible strong { text-decoration: underline; }
+.ranking-sub { display: block; color: var(--muted); font-size: .72rem; margin-top: 3px; }
 .delta { border-radius: 5px; padding: 1px 5px; background: var(--positive-tint); color: var(--positive); font-weight: 750; white-space: nowrap; }
 .delta.down { color: #a4483d; background: #fceeea; }
 .delta.flat { color: var(--muted); background: #f3edf0; }

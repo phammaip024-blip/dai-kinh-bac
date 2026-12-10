@@ -117,7 +117,7 @@ const riskLevels = [
   { id: 'insufficient', label: 'Chưa đủ dữ liệu', color: '#9aa3ad' }
 ];
 
-const state = { sectionOpen:new Set(), screens:{}, page: 'overview', data: null, filters: null, rfmDate: '', groupBy: 'month', revenueGroupBy: 'month', productGroupBy: 'month', productFilters: { group: '', product: '', sku: '', unit: '' }, customerGroupBy: 'month', customerRfmLookup: null, customerRfmLoading: false, overviewClusterRun: null, overviewClusterLoading: false, rfmPeriodsData: new Map(), rfmPeriodsLoading: false, segment: '', orderPage: 1, rfmPage: 1, search: '', menu: false, upload: {}, whUpload: {} };
+const state = { sectionOpen:new Set(), screens:{}, page: 'overview', data: null, filters: null, rfmDate: '', groupBy: 'month', revenueGroupBy: 'month', productGroupBy: 'month', productFilters: { group: '', product: '', sku: '', unit: '' }, customerGroupBy: 'month', behaviorRepeatGroupBy: 'month', behaviorRepeatDim: 'sector', customerRfmLookup: null, customerRfmLoading: false, overviewClusterRun: null, overviewClusterLoading: false, rfmPeriodsData: new Map(), rfmPeriodsLoading: false, segment: '', orderPage: 1, rfmPage: 1, search: '', menu: false, upload: {}, whUpload: {} };
 
 async function api(path, options) {
   const response = await fetch(path, { credentials: 'same-origin', ...options });
@@ -708,7 +708,7 @@ function newReturningChart(buckets, groupKey, options = {}) {
   </section>`;
 }
 
-function repeatRateChart(buckets) {
+function repeatRateChart(buckets, groupKey = 'behaviorRepeatGroupBy') {
   let graph = '<p class="empty">Chọn khoảng thời gian ngắn hơn để vẽ biểu đồ.</p>';
   if (buckets && buckets.length) {
     const x0 = 57, x1 = 601, y0 = 178, y1 = 15;
@@ -736,8 +736,11 @@ function repeatRateChart(buckets) {
       }).join('')}
     </svg>`;
   }
+  const group = state[groupKey];
   return `<section class="panel" aria-labelledby="repeat-title"><div class="panel-head">
-    <div><h2 id="repeat-title">Tỷ lệ khách hàng mua lặp lại theo thời gian</h2><p>${dateLabel(state.filters.start)} – ${dateLabel(state.filters.end)}</p></div></div>
+    <div><h2 id="repeat-title">Xu hướng tỷ lệ mua lặp lại theo thời gian</h2><p>${dateLabel(state.filters.start)} – ${dateLabel(state.filters.end)}</p></div>
+    <div class="period-tabs" aria-label="Nhóm theo thời gian"><button type="button" data-group="month" data-group-key="${groupKey}" aria-pressed="${group === 'month'}">Tháng</button><button type="button" data-group="quarter" data-group-key="${groupKey}" aria-pressed="${group === 'quarter'}">Quý</button></div>
+    </div>
     <div class="trend-wrap">${graph}</div>
     <div class="chart-key"><span><i class="swatch" style="background:var(--brand)"></i>Tỷ lệ mua lặp lại</span><span id="repeat-readout">Rê chuột hoặc dùng bàn phím để xem chi tiết · bấm điểm để xem theo giai đoạn</span></div>
     </section>`;
