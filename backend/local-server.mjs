@@ -59,7 +59,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const host=option('--host',process.env.PORT?'0.0.0.0':'127.0.0.1');
   const dataDir=process.env.DATA_DIR?resolve(process.env.DATA_DIR):fileURLToPath(new URL('../.local-data/',import.meta.url));
   mkdirSync(dataDir,{recursive:true});
-  const env={DB:localDatabase(join(dataDir,'dai-kinh-bac.sqlite'))};
+  const dbPath=join(dataDir,'dai-kinh-bac.sqlite');
+  const env={DB:localDatabase(dbPath),DB_PATH:dbPath,ANTHROPIC_API_KEY:process.env.ANTHROPIC_API_KEY};
 
   createServer(async (req, res) => {
     try {

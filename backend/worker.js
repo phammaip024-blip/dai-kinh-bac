@@ -428,7 +428,7 @@ async function jsonBody(request) {
   }
 }
 
-async function api(request, db, url, visitor) {
+async function api(request, db, url, visitor, env) {
   const method=request.method;
   const route=url.pathname;
   if (method==='POST' && (request.headers.get('x-dkb-request')!=='1' ||
@@ -547,6 +547,8 @@ async function api(request, db, url, visitor) {
   if (method==='GET' && route==='/api/rfm/run') return json(await readRfmRun(db,account,await catalog(db),url.searchParams.get('id')));
   if (method==='GET' && route==='/api/clusters/run') return json(await readClusterRun(db,account,await catalog(db),url.searchParams.get('id')));
   if (method==='GET' && route==='/api/clusters/compare') return json(await compareClusterRuns(db,account,await catalog(db),url.searchParams.get('a'),url.searchParams.get('b')));
+  if (method==='GET' && route==='/api/ai/history') return json(await readAiHistory(db,account));
+  if (method==='POST' && route==='/api/ai/ask') return json(await askAI(db,account,await jsonBody(request),env));
   if (method==='POST' && [
     '/api/customers/save','/api/customers/assign','/api/products/save','/api/groups/save','/api/prices/save',
     '/api/quotes/save','/api/quotes/convert','/api/requests/save','/api/sales-orders/save','/api/sales-orders/cancel','/api/sales-orders/status',
@@ -634,7 +636,7 @@ export default {
     }
 
     try {
-      if (url.pathname.startsWith('/api/')) return await api(request, env.DB, url, visitor);
+      if (url.pathname.startsWith('/api/')) return await api(request, env.DB, url, visitor, env);
       if (url.pathname.startsWith('/templates/')) {
         const signedIn=await readSession(env.DB,request,visitor);
         if (!signedIn || signedIn.account.must_change_password) throw new HttpError(401,'Đăng nhập để tải tệp mẫu.');

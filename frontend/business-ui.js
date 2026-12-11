@@ -17,7 +17,7 @@ const uiSections=[
   ['products','Sản phẩm và bảng giá','box',['products','productLines','groups','prices']],
   ['sales','Bán hàng và dữ liệu','orders',['requests','quotes','salesOrders','orders','import','finance']],
   ['warehouse','Quản lý kho','box',['warehouseDirectory','warehouseDashboard','warehouseReceipts','warehouseIssues','warehouseStock','warehouseImport','warehouseStocktaking','warehouseAlerts','warehouseReports','suppliers']],
-  ['insights','Phân khúc và báo cáo','repeat',['rfm','clusters','reports']],
+  ['insights','Phân khúc và báo cáo','repeat',['rfm','clusters','aiAssistant','reports']],
   ['admin','Quản trị hệ thống','shield',['accounts','config','audit']]
 ];
 const byId=(arr,key,value)=>arr.find(item=>item[key]===value);
@@ -55,7 +55,7 @@ function defaultPage(profile) {
 }
 function pageAllowed(page,profile) {
   if (!profile) return false;
-  if (['overview','analytics','behavior','productAnalytics','customerAnalytics','churnRisk','rfm','clusters','reports'].includes(page)) return profile.canAnalyze;
+  if (['overview','analytics','behavior','productAnalytics','customerAnalytics','churnRisk','rfm','clusters','aiAssistant','reports'].includes(page)) return profile.canAnalyze;
   if (page==='customers') return profile.canCustomers;
   if (page==='assignment') return profile.role==='manager';
   if (['products','productLines','groups','prices'].includes(page)) return profile.canProducts;
@@ -3133,6 +3133,132 @@ function visitCustomerOrders(code,fromRfm=false) {
   replacePage('orders');
 }
 
+const aiSuggestions=[
+  'Doanh thu theo chi nhánh trong quý này là bao nhiêu?','Top 5 khách hàng theo doanh số',
+  'SKU nào đang dưới mức tồn kho tối thiểu?','Nhóm sản phẩm nào bán chạy nhất tháng này?',
+  'Khách hàng nào có nguy cơ rời bỏ cao nhất?','Tồn kho hiện tại ở Kho Miền Bắc là bao nhiêu?'
+];
+function aiChartEligible(columns,rows) {
+  if (!columns||!rows||rows.length<2||rows.length>12||columns.length!==2) return null;
+  const [a,b]=columns;
+  const sample=rows[0];
+  const aNum=typeof sample[a]==='number', bNum=typeof sample[b]==='number';
+  if (aNum===bNum) return null;
+  return aNum?{labelKey:b,valueKey:a}:{labelKey:a,valueKey:b};
+}
+function aiBarChart(rows,labelKey,valueKey) {
+  const x0=57,x1=601,y0=178,y1=15;
+  const max=Math.max(1,...rows.map(r=>Math.abs(Number(r[valueKey]))||0));
+  const groupWidth=(x1-x0)/rows.length;
+  const barWidth=Math.min(60,groupWidth*0.55);
+  const scale=v=>(y0-y1)*Math.abs(v)/max;
+  return `<svg class="trend ai-chart" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ kết quả truy vấn">
+    <path d="M${x0} ${y0}H${x1}" stroke="var(--line)"/>
+    ${rows.map(r=>{
+      const h=scale(Number(r[valueKey])||0);
+      const label=String(r[labelKey]??'—');
+      const shortLabel=label.length>12?label.slice(0,11)+'…':label;
+      const valueLabel=typeof r[valueKey]==='number'?nf.format(r[valueKey]):String(r[valueKey]??'—');
+      const gx=x0+groupWidth*(rows.indexOf(r))+groupWidth/2;
+      return `<g><title>${html(label)}: ${html(valueLabel)}</title>
+        <rect x="${(gx-barWidth/2).toFixed(1)}" y="${(y0-h).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${h.toFixed(1)}" fill="var(--brand)" rx="3"/>
+        <text x="${gx.toFixed(1)}" y="${(y0-h-6).toFixed(1)}" text-anchor="middle" font-weight="700">${html(valueLabel)}</text>
+        <text x="${gx.toFixed(1)}" y="198" text-anchor="middle">${html(shortLabel)}</text>
+      </g>`;
+    }).join('')}
+  </svg>`;
+}
+function aiChartForRows(columns,rows) {
+  const spec=aiChartEligible(columns,rows);
+  return spec?`<div class="trend-wrap ai-chart-wrap">${aiBarChart(rows,spec.labelKey,spec.valueKey)}</div>`:'';
+}
+function aiResultTable(columns,rows) {
+  if (!columns?.length||!rows?.length) return '';
+  const shown=rows.slice(0,50);
+  const headers=columns.map(key=>[key,typeof rows[0][key]==='number']);
+  const body=shown.map(row=>columns.map(key=>typeof row[key]==='number'?numberCell(row[key]):cell(row[key])));
+  return `<div class="ai-result">${gridTable(headers,body)}${rows.length>50?`<p class="ai-note">Hiển thị 50/${nf.format(rows.length)} dòng đầu.</p>`:''}</div>`;
+}
+function aiMessageHtml(m,index) {
+  if (m.role==='user') return `<div class="ai-message user">${html(m.text)}</div>`;
+  return `<div class="ai-message assistant${m.error?' ai-error':''}">
+    <p>${html(m.text)}</p>
+    ${aiResultTable(m.columns,m.rows)}
+    ${aiChartForRows(m.columns,m.rows)}
+    ${m.sql?`<button type="button" class="link-button ai-sql-toggle" data-business="ai-toggle-sql" data-key="${index}">${m.showSql?'Ẩn câu truy vấn SQL':'Xem câu truy vấn SQL'}</button>
+      ${m.showSql?`<pre class="ai-sql">${html(m.sql)}</pre>`:''}`:''}
+  </div>`;
+}
+function scrollAiThread() {
+  const thread=document.getElementById('ai-thread');
+  if (thread) thread.scrollTop=thread.scrollHeight;
+}
+async function askAiQuestion(text) {
+  const input=document.getElementById('ai-input');
+  const question=(text??input?.value??'').trim();
+  if (!question||state.aiBusy) return;
+  state.aiMessages.push({role:'user',text:question});
+  state.aiBusy=true;
+  if (input) input.value='';
+  renderMain();
+  scrollAiThread();
+  try {
+    const result=await post('/api/ai/ask',{question});
+    state.aiMessages.push({role:'assistant',text:result.answer,sql:result.sql,columns:result.columns,rows:result.rows,showSql:false});
+  } catch (error) {
+    state.aiMessages.push({role:'assistant',text:error.message,error:true});
+  } finally {
+    state.aiBusy=false;
+    renderMain();
+    scrollAiThread();
+    document.getElementById('ai-input')?.focus({preventScroll:true});
+  }
+}
+async function loadAiHistory() {
+  if (state.aiHistory!==null||state.aiHistoryLoading) return;
+  state.aiHistoryLoading=true;
+  renderMain();
+  try {
+    state.aiHistory=await api('/api/ai/history');
+  } catch (error) {
+    state.aiHistory=[];
+    notify(error.message);
+  } finally {
+    state.aiHistoryLoading=false;
+    renderMain();
+  }
+}
+function aiHistorySection() {
+  if (state.aiHistory===null) {
+    return `<section class="panel"><div class="panel-head"><div><h2>Lịch sử truy vấn</h2><p>Nhật ký các câu hỏi đã gửi tới trợ lý AI, phục vụ kiểm tra minh bạch.</p></div>
+      <button type="button" class="btn" data-business="ai-load-history" ${state.aiHistoryLoading?'disabled':''}>${state.aiHistoryLoading?'Đang tải...':'Xem lịch sử truy vấn'}</button></div></section>`;
+  }
+  const f=screen('aiHistory');
+  const entries=state.aiHistory.filter(item=>textMatch(f.term,item.actor,item.question,item.sql));
+  return tableSection('Lịch sử truy vấn','Tối đa 50 lượt gần nhất'+(isManager()?' (toàn hệ thống)':' (của bạn)'),
+    ['Thời gian','Tài khoản','Câu hỏi','Kết quả',['Thời gian xử lý (ms)',true]],
+    entries.map(item=>[cell(fullTimestamp(item.created)),cell(item.actor),
+      td(`<span class="truncate-cell" title="${html(item.question)}">${html(item.question)}</span>`),
+      item.success?statusBadge(nf.format(item.row_count??0)+' dòng'):statusBadge(item.error||'Không trả lời được','warn'),
+      numberCell(item.duration_ms)
+    ]),inlineSearch('aiHistory',f.term,'Tìm câu hỏi hoặc tài khoản'),'aiHistory');
+}
+function renderAiAssistant() {
+  const messages=state.aiMessages;
+  return `<section class="panel ai-panel">
+    <div class="panel-head"><div><h2>Hỏi đáp dữ liệu kinh doanh</h2><p>Trợ lý tự truy vấn dữ liệu thật trong hệ thống và trả lời bằng tiếng Việt. Bấm "Xem câu truy vấn SQL" để kiểm tra minh bạch.</p></div></div>
+    <div class="ai-chips">${aiSuggestions.map(q=>`<button type="button" class="ai-chip" data-business="ai-chip" data-key="${html(q)}" ${state.aiBusy?'disabled':''}>${html(q)}</button>`).join('')}</div>
+    <div class="ai-thread" id="ai-thread" role="log" aria-live="polite">
+      ${messages.length?messages.map((m,i)=>aiMessageHtml(m,i)).join(''):'<p class="empty">Hãy đặt câu hỏi hoặc bấm một gợi ý phía trên để bắt đầu.</p>'}
+      ${state.aiBusy?'<div class="ai-message assistant ai-pending"><span class="ai-dot"></span><span class="ai-dot"></span><span class="ai-dot"></span></div>':''}
+    </div>
+    <form id="ai-chat-form" class="ai-input-row">
+      <input id="ai-input" type="text" aria-label="Câu hỏi" autocomplete="off" maxlength="400" placeholder="Nhập câu hỏi về dữ liệu kinh doanh..." ${state.aiBusy?'disabled':''}>
+      <button class="btn primary" type="submit" ${state.aiBusy?'disabled':''}>${icon('right')} Gửi</button>
+    </form>
+  </section>` + aiHistorySection();
+}
+
 const businessViews={
   overview:renderOverview,orders:renderOrders,rfm:renderRfm,clusters:renderClusters,import:renderImport,
   customers:()=>renderCustomers(),assignment:()=>renderCustomers(true),
@@ -3143,7 +3269,7 @@ const businessViews={
   warehouseStock:renderWarehouseStock,warehouseImport:renderWarehouseImport,warehouseStocktaking:renderWarehouseStocktaking,warehouseAlerts:renderWarehouseAlerts,
   warehouseReports:renderWarehouseReports,suppliers:renderSuppliers,
   analytics:renderAnalytics,behavior:renderBehavior,reports:renderReports,productAnalytics:renderProductAnalytics,
-  customerAnalytics:renderCustomerAnalytics,churnRisk:renderChurnRisk
+  customerAnalytics:renderCustomerAnalytics,churnRisk:renderChurnRisk,aiAssistant:renderAiAssistant
 };
 
 document.addEventListener('click',event=>{
@@ -3159,6 +3285,9 @@ document.addEventListener('click',event=>{
   const actions={
     logout:()=>void logout(), 'password-request':passwordRequestDialog,
     'password-recover':passwordRecoveryDialog,
+    'ai-chip':()=>void askAiQuestion(key),
+    'ai-toggle-sql':()=>{const m=state.aiMessages[Number(key)];if (m) m.showSql=!m.showSql;renderMain();},
+    'ai-load-history':()=>void loadAiHistory(),
     'customer-new':()=>customerDialog('','edit'),'customer-edit':()=>customerDialog(key,'edit'),
     'customer-detail':()=>customerDialog(key,'detail'),assign:()=>customerDialog(key,'assign'),
     'customer-orders':()=>visitCustomerOrders(key),'rfm-customer-orders':()=>visitCustomerOrders(key,true),

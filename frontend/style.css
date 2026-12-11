@@ -635,3 +635,33 @@ svg.trend-zoomable { cursor: crosshair; touch-action: none; }
 .heatmap-wrap, .scatter { overflow-x: auto; }
 .trend.heatmap, .trend.scatter { height: auto; min-height: 210px; }
 .trend.heatmap g:focus-visible rect, .trend.heatmap g:hover rect { stroke: var(--ink); stroke-width: 2; }
+
+/* Trợ lý AI hỏi đáp dữ liệu */
+.ai-panel { padding: 13px 15px 15px; display: flex; flex-direction: column; gap: 12px; }
+.ai-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.ai-chip {
+  border: 1px solid var(--field-line); background: var(--field); color: var(--brand-strong); border-radius: 999px;
+  padding: 6px 13px; font-size: .81rem; font-weight: 600; cursor: pointer;
+}
+.ai-chip:hover:not(:disabled) { background: var(--brand-wash); border-color: var(--brand); }
+.ai-chip:disabled { opacity: .55; cursor: default; }
+.ai-thread { display: flex; flex-direction: column; gap: 10px; max-height: 480px; overflow-y: auto; padding: 4px 2px; }
+.ai-message { max-width: 86%; border-radius: 12px; padding: 9px 13px; font-size: .9rem; line-height: 1.45; }
+.ai-message.user { align-self: flex-end; background: var(--brand); color: #fff; }
+.ai-message.assistant { align-self: flex-start; background: var(--field); border: 1px solid var(--field-line); }
+.ai-message.assistant.ai-error { border-color: #e0a9a9; background: #fdf3f3; color: #8f2d2d; }
+.ai-message.assistant p { margin: 0 0 2px; }
+.ai-message .ai-result { margin-top: 8px; }
+.ai-message .ai-result table { font-size: .82rem; }
+.ai-note { margin: 4px 2px 0; font-size: .76rem; color: var(--muted); }
+.ai-sql-toggle { margin-top: 6px; font-size: .79rem; }
+.ai-sql { margin-top: 6px; padding: 8px 10px; background: var(--ink); color: #f6ecee; border-radius: 8px; font-size: .78rem; white-space: pre-wrap; word-break: break-word; }
+.ai-chart-wrap { margin-top: 8px; }
+.ai-pending { display: flex; align-items: center; gap: 4px; padding: 11px 15px; }
+.ai-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); animation: ai-blink 1.1s infinite ease-in-out; }
+.ai-dot:nth-child(2) { animation-delay: .15s; }
+.ai-dot:nth-child(3) { animation-delay: .3s; }
+@keyframes ai-blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+.ai-input-row { display: flex; gap: 8px; }
+.ai-input-row input { flex: 1; min-height: 40px; border: 1px solid var(--field-line); border-radius: 8px; padding: 8px 12px; font: inherit; background: var(--field); color: var(--ink); }
+.ai-input-row .btn { min-height: 40px; }
