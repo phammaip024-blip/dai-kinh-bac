@@ -1,0 +1,524 @@
+@startuml DATABASE_ERD
+' ERD tổng quát hệ thống Đại Kinh Bắc — sinh từ cấu trúc thực tế trong backend/drizzle/0000..0015.sql
+' Dùng được trực tiếp với draw.io (Extras > Edit Diagram > dán PlantUML) hoặc PlantUML server.
+' Chú thích: <<FK>> = có REFERENCES ở CSDL; (no FK) = quan hệ chỉ xử lý ở mã nguồn, không ràng buộc ở CSDL.
+
+hide circle
+skinparam linetype ortho
+skinparam roundcorner 6
+skinparam class {
+  BackgroundColor<<Account>> #FDEDEC
+  BackgroundColor<<Customer>> #EBF5FB
+  BackgroundColor<<Product>> #EAFAF1
+  BackgroundColor<<Sales>> #FEF9E7
+  BackgroundColor<<Warehouse>> #F4ECF7
+  BackgroundColor<<Analytics>> #FDF2E9
+  BackgroundColor<<Audit>> #EEEEEE
+}
+
+package "Nhóm A: Tài khoản & phân quyền" {
+  entity dkb_accounts <<Account>> {
+    * username : TEXT <<PK>>
+    --
+    name : TEXT
+    role : TEXT
+    enabled : INTEGER
+    import_allowed : INTEGER
+    analyze_allowed : INTEGER
+    password_hash : TEXT
+    salt : TEXT
+    failed : INTEGER
+    retry_at : INTEGER
+    auth_version : TEXT
+    must_change_password : INTEGER
+  }
+  entity dkb_sessions <<Account>> {
+    * id : TEXT <<PK>>
+    --
+    visitor : TEXT
+    username : TEXT
+    expires : INTEGER
+    credential_version : TEXT
+  }
+  entity password_requests <<Account>> {
+    * id : TEXT <<PK>>
+    --
+    username : TEXT <<FK>>
+    requested_at : TEXT
+    note : TEXT
+    completed_at : TEXT
+    completed_by : TEXT <<FK>>
+    source : TEXT
+  }
+  entity demo_sessions <<Account>> {
+    * id : TEXT <<PK>>
+    --
+    visitor : TEXT
+    persona : TEXT
+    expires : INTEGER
+    .. không còn được mã nguồn sử dụng ..
+  }
+}
+
+package "Nhóm B: Khách hàng" {
+  entity customers <<Customer>> {
+    * code : TEXT <<PK>>
+    --
+    name : TEXT
+    owner : TEXT
+  }
+  entity customer_directory <<Customer>> {
+    * code : TEXT <<PK>>
+    --
+    name : TEXT
+    owner : TEXT
+    sector : TEXT
+    contact : TEXT
+    phone : TEXT
+    email : TEXT
+    address : TEXT
+    branch : TEXT
+    revision : TEXT
+    company_size : TEXT
+    demo_batch : TEXT <<FK>>
+  }
+  entity customer_requests <<Customer>> {
+    * code : TEXT <<PK>>
+    --
+    customer : TEXT
+    product : TEXT
+    qty_expected : INTEGER
+    status : TEXT
+    assignee : TEXT
+    creator : TEXT
+    created : TEXT
+    revision : TEXT
+  }
+}
+
+package "Nhóm C: Sản phẩm" {
+  entity products <<Product>> {
+    * code : TEXT <<PK>>
+    --
+    name : TEXT
+    category : TEXT
+  }
+  entity product_directory <<Product>> {
+    * code : TEXT <<PK>>
+    --
+    name : TEXT
+    group_code : TEXT
+    unit : TEXT
+    specs : TEXT
+    enabled : INTEGER
+    price : INTEGER
+    revision : TEXT
+    product_code : TEXT
+  }
+  entity product_groups <<Product>> {
+    * code : TEXT <<PK>>
+    --
+    name : TEXT
+    notes : TEXT
+    enabled : INTEGER
+    revision : TEXT
+  }
+  entity product_lines <<Product>> {
+    * code : TEXT <<PK>>
+    --
+    name : TEXT
+    group_code : TEXT
+    enabled : INTEGER
+    revision : TEXT
+  }
+  entity price_changes <<Product>> {
+    * id : TEXT <<PK>>
+    --
+    sku : TEXT
+    from_price : INTEGER
+    to_price : INTEGER
+    at : TEXT
+    actor : TEXT
+  }
+}
+
+package "Nhóm D: Bán hàng" {
+  entity batches <<Sales>> {
+    * id : TEXT <<PK>>
+    --
+    filename : TEXT
+    created_at : TEXT
+    lines : INTEGER
+    orders : INTEGER
+    operator : TEXT
+  }
+  entity orders <<Sales>> {
+    * code : TEXT <<PK>>
+    --
+    sale_date : TEXT
+    customer : TEXT <<FK>>
+    batch : TEXT <<FK>>
+    branch : TEXT
+    status : TEXT
+    delivery_status : TEXT
+    revenue_recorded : INTEGER
+    quote_code : TEXT
+    sales_rep : TEXT
+    delivery_address : TEXT
+    expected_delivery : TEXT
+    payment_terms : TEXT
+    note : TEXT
+    revision : TEXT
+    demo_batch : TEXT <<FK>>
+  }
+  entity sales_lines <<Sales>> {
+    * order_code : TEXT <<PK,FK>>
+    * line_code : TEXT <<PK>>
+    --
+    sku : TEXT <<FK>>
+    quantity : INTEGER
+    unit_price : INTEGER
+    list_price : INTEGER
+    discount : INTEGER
+    tax : INTEGER
+  }
+  entity quotes <<Sales>> {
+    * code : TEXT <<PK>>
+    --
+    customer : TEXT
+    created : TEXT
+    expires : TEXT
+    creator : TEXT
+    status : TEXT
+    lines : TEXT
+    note : TEXT
+    total : INTEGER
+    payment_terms : TEXT
+    delivery_terms : TEXT
+    order_code : TEXT
+    revision : TEXT
+  }
+  entity payments <<Sales>> {
+    * id : TEXT <<PK>>
+    --
+    order_code : TEXT
+    date : TEXT
+    amount : INTEGER
+    method : TEXT
+    note : TEXT
+    actor : TEXT
+  }
+}
+
+package "Nhóm E: Kho" {
+  entity warehouses <<Warehouse>> {
+    * code : TEXT <<PK>>
+    --
+    name : TEXT
+    branch : TEXT
+    enabled : INTEGER
+    address : TEXT
+    description : TEXT
+    revision : TEXT
+  }
+  entity suppliers <<Warehouse>> {
+    * code : TEXT <<PK>>
+    --
+    name : TEXT
+    contact : TEXT
+    phone : TEXT
+    email : TEXT
+    address : TEXT
+    enabled : INTEGER
+    revision : TEXT
+    demo_batch : TEXT <<FK>>
+    tax_code : TEXT
+  }
+  entity goods_receipts <<Warehouse>> {
+    * code : TEXT <<PK>>
+    --
+    warehouse : TEXT <<FK>>
+    supplier : TEXT <<FK>>
+    received_date : TEXT
+    status : TEXT
+    demo_batch : TEXT <<FK>>
+  }
+  entity goods_receipt_lines <<Warehouse>> {
+    * receipt_code : TEXT <<PK,FK>>
+    * line_code : TEXT <<PK>>
+    --
+    sku : TEXT <<FK>>
+    qty_expected : INTEGER
+    qty_received : INTEGER
+    unit_cost : INTEGER
+  }
+  entity goods_issues <<Warehouse>> {
+    * code : TEXT <<PK>>
+    --
+    warehouse : TEXT <<FK>>
+    order_code : TEXT <<FK>>
+    issued_date : TEXT
+    status : TEXT
+    pick_status : TEXT
+    picker : TEXT <<FK>>
+    demo_batch : TEXT <<FK>>
+  }
+  entity goods_issue_lines <<Warehouse>> {
+    * issue_code : TEXT <<PK,FK>>
+    * line_code : TEXT <<PK>>
+    --
+    sku : TEXT <<FK>>
+    qty : INTEGER
+    note : TEXT
+  }
+  entity stock_movements <<Warehouse>> {
+    * id : TEXT <<PK>>
+    --
+    warehouse : TEXT <<FK>>
+    sku : TEXT <<FK>>
+    direction : TEXT
+    qty : INTEGER
+    reason : TEXT
+    ref_table : TEXT
+    ref_code : TEXT
+    at : TEXT
+    actor : TEXT
+    demo_batch : TEXT <<FK>>
+  }
+  entity inventory_balance <<Warehouse>> {
+    * warehouse : TEXT <<PK,FK>>
+    * sku : TEXT <<PK,FK>>
+    --
+    qty : INTEGER
+    updated_at : TEXT
+  }
+  entity stock_min_levels <<Warehouse>> {
+    * warehouse : TEXT <<PK,FK>>
+    * sku : TEXT <<PK,FK>>
+    --
+    min_qty : INTEGER
+    stale_days : INTEGER
+    demo_batch : TEXT <<FK>>
+  }
+  entity stocktakings <<Warehouse>> {
+    * code : TEXT <<PK>>
+    --
+    warehouse : TEXT <<FK>>
+    taken_date : TEXT
+    status : TEXT
+    demo_batch : TEXT <<FK>>
+  }
+  entity stocktaking_lines <<Warehouse>> {
+    * stocktaking_code : TEXT <<PK,FK>>
+    * sku : TEXT <<PK,FK>>
+    --
+    system_qty : INTEGER
+    actual_qty : INTEGER
+    reason : TEXT
+  }
+  entity opening_balances <<Warehouse>> {
+    * id : TEXT <<PK>>
+    --
+    warehouse : TEXT <<FK>>
+    sku : TEXT <<FK>>
+    qty : INTEGER
+    unit_cost : INTEGER
+    as_of_date : TEXT
+    import_id : TEXT <<FK>>
+    demo_batch : TEXT <<FK>>
+  }
+  entity warehouse_imports <<Warehouse>> {
+    * id : TEXT <<PK>>
+    --
+    warehouse : TEXT <<FK>>
+    as_of_date : TEXT
+    filename : TEXT
+    total_rows : INTEGER
+    valid_rows : INTEGER
+  }
+  entity warehouse_demo_batches <<Warehouse>> {
+    * id : TEXT <<PK>>
+    --
+    created_by : TEXT
+    created_at : TEXT
+    note : TEXT
+  }
+}
+
+package "Nhóm F: Phân tích khách hàng (RFM & K-Means)" {
+  entity analytics_settings <<Analytics>> {
+    * id : TEXT <<PK>>
+    --
+    value : TEXT
+    revision : TEXT
+  }
+  entity rfm_runs <<Analytics>> {
+    * id : TEXT <<PK>>
+    --
+    start_date : TEXT
+    end_date : TEXT
+    as_of : TEXT
+    branch : TEXT
+    product : TEXT
+    settings : TEXT
+    actor : TEXT
+    created : TEXT
+  }
+  entity rfm_results <<Analytics>> {
+    * run_id : TEXT <<PK,FK>>
+    * customer : TEXT <<PK>>
+    --
+    last_date : TEXT
+    r : INTEGER
+    f : INTEGER
+    m : INTEGER
+    r_score : INTEGER
+    f_score : INTEGER
+    m_score : INTEGER
+    segment : TEXT
+  }
+  entity cluster_runs <<Analytics>> {
+    * id : TEXT <<PK>>
+    --
+    start_date : TEXT
+    end_date : TEXT
+    as_of : TEXT
+    k : INTEGER
+    seed : INTEGER
+    n_init : INTEGER
+    max_iter : INTEGER
+    attributes : TEXT
+    preprocessing : TEXT
+    inertia : REAL
+    silhouette : REAL
+    iterations : INTEGER
+    converged : INTEGER
+    included_count : INTEGER
+    excluded_count : INTEGER
+    excluded_reasons : TEXT
+    actor : TEXT
+    created : TEXT
+  }
+  entity cluster_results <<Analytics>> {
+    * run_id : TEXT <<PK,FK>>
+    * customer : TEXT <<PK>>
+    --
+    cluster : INTEGER
+    r : REAL
+    f : REAL
+    m : REAL
+    sector : TEXT
+    branch : TEXT
+    company_size : TEXT
+    product_group : TEXT
+    distance : REAL
+  }
+  entity cluster_centroids <<Analytics>> {
+    * run_id : TEXT <<PK,FK>>
+    * cluster : INTEGER <<PK>>
+    * feature : TEXT <<PK>>
+    --
+    value : REAL
+  }
+  entity cluster_labels <<Analytics>> {
+    * run_id : TEXT <<PK,FK>>
+    * cluster : INTEGER <<PK>>
+    --
+    name : TEXT
+    description : TEXT
+    actor : TEXT
+    updated : TEXT
+  }
+  entity cluster_demo_batches <<Analytics>> {
+    * id : TEXT <<PK>>
+    --
+    created_by : TEXT
+    created_at : TEXT
+    note : TEXT
+    customer_count : INTEGER
+    order_count : INTEGER
+  }
+}
+
+package "Nhóm G: Nhật ký" {
+  entity dkb_audit <<Audit>> {
+    * id : TEXT <<PK>>
+    --
+    at : TEXT
+    actor : TEXT
+    action : TEXT
+    target : TEXT
+    note : TEXT
+  }
+}
+
+' ===== Quan hệ: Nhóm A =====
+dkb_accounts "1" -- "0..N" password_requests : username <<FK>>
+dkb_accounts "1" -- "0..N" goods_issues : picker <<FK>>
+dkb_accounts "1" .. "0..N" dkb_sessions : username (no FK)
+
+' ===== Quan hệ: Nhóm B =====
+customers "1" -- "0..N" orders : customer <<FK>>
+customers "1" .. "0..1" customer_directory : code (no FK, merge by code)
+cluster_demo_batches "1" -- "0..N" customer_directory : demo_batch <<FK>>
+customer_directory "1" .. "0..N" customer_requests : customer (no FK)
+customer_directory "1" .. "0..N" quotes : customer (no FK)
+customer_directory "1" .. "0..N" rfm_results : customer (no FK)
+customer_directory "1" .. "0..N" cluster_results : customer (no FK)
+
+' ===== Quan hệ: Nhóm C =====
+products "1" -- "0..N" sales_lines : sku <<FK>>
+products "1" -- "0..N" goods_receipt_lines : sku <<FK>>
+products "1" -- "0..N" goods_issue_lines : sku <<FK>>
+products "1" -- "0..N" stock_movements : sku <<FK>>
+products "1" -- "0..N" inventory_balance : sku <<FK>>
+products "1" -- "0..N" stock_min_levels : sku <<FK>>
+products "1" -- "0..N" stocktaking_lines : sku <<FK>>
+products "1" -- "0..N" opening_balances : sku <<FK>>
+products "1" .. "0..1" product_directory : code (no FK, merge by code)
+products "1" .. "0..N" price_changes : sku (no FK)
+product_groups "1" .. "0..N" product_directory : group_code (no FK)
+product_groups "1" .. "0..N" product_lines : group_code (no FK)
+product_lines "1" .. "0..N" product_directory : product_code (no FK)
+
+' ===== Quan hệ: Nhóm D =====
+batches "1" -- "0..N" orders : batch <<FK>>
+orders "1" -- "0..N" sales_lines : order_code <<FK>>
+cluster_demo_batches "1" -- "0..N" orders : demo_batch <<FK>>
+quotes "1" .. "0..1" orders : quote_code (no FK)
+orders "1" .. "0..1" quotes : order_code (no FK, chiều ngược)
+orders "1" .. "0..N" payments : order_code (no FK)
+orders "1" -- "0..1" goods_issues : order_code <<FK>>
+
+' ===== Quan hệ: Nhóm E =====
+warehouses "1" -- "0..N" goods_receipts : warehouse <<FK>>
+warehouses "1" -- "0..N" goods_issues : warehouse <<FK>>
+warehouses "1" -- "0..N" stock_movements : warehouse <<FK>>
+warehouses "1" -- "0..N" inventory_balance : warehouse <<FK>>
+warehouses "1" -- "0..N" stock_min_levels : warehouse <<FK>>
+warehouses "1" -- "0..N" stocktakings : warehouse <<FK>>
+warehouses "1" -- "0..N" opening_balances : warehouse <<FK>>
+warehouses "1" -- "0..N" warehouse_imports : warehouse <<FK>>
+suppliers "1" -- "0..N" goods_receipts : supplier <<FK>>
+warehouse_demo_batches "1" -- "0..N" suppliers : demo_batch <<FK>>
+warehouse_demo_batches "1" -- "0..N" goods_receipts : demo_batch <<FK>>
+warehouse_demo_batches "1" -- "0..N" goods_issues : demo_batch <<FK>>
+warehouse_demo_batches "1" -- "0..N" stocktakings : demo_batch <<FK>>
+warehouse_demo_batches "1" -- "0..N" stock_movements : demo_batch <<FK>>
+warehouse_demo_batches "1" -- "0..N" stock_min_levels : demo_batch <<FK>>
+warehouse_demo_batches "1" -- "0..N" opening_balances : demo_batch <<FK>>
+goods_receipts "1" -- "0..N" goods_receipt_lines : receipt_code <<FK>>
+goods_issues "1" -- "0..N" goods_issue_lines : issue_code <<FK>>
+stocktakings "1" -- "0..N" stocktaking_lines : stocktaking_code <<FK>>
+warehouse_imports "1" -- "0..N" opening_balances : import_id <<FK>>
+goods_receipts "1" .. "0..N" stock_movements : ref_table/ref_code (đa hình, no FK)
+goods_issues "1" .. "0..N" stock_movements : ref_table/ref_code (đa hình, no FK)
+stocktakings "1" .. "0..N" stock_movements : ref_table/ref_code (đa hình, no FK)
+
+' ===== Quan hệ: Nhóm F =====
+rfm_runs "1" -- "0..N" rfm_results : run_id <<FK>>
+cluster_runs "1" -- "0..N" cluster_results : run_id <<FK>>
+cluster_runs "1" -- "0..N" cluster_centroids : run_id <<FK>>
+cluster_runs "1" -- "0..N" cluster_labels : run_id <<FK>>
+
+@enduml
