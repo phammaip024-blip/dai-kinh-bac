@@ -2055,7 +2055,13 @@ function renderCustomerAnalytics() {
 const behaviorStatusLabels={insufficient:'Chưa đủ dữ liệu',overdue:'Đã đến hạn mua',near:'Sắp đến hạn',on_track:'Trong chu kỳ'};
 const behaviorStatusTone={insufficient:'muted',overdue:'warn',near:'',on_track:''};
 const behaviorGroupOf=sku=>state.products.get(sku)?.category;
-function behaviorBucketLabel(lo,hi,fmt) { return (lo===0?'<':fmt(lo)+'–')+fmt(hi); }
+// isLast: niceBuckets dồn mọi giá trị vượt mép cuối vào bucket cuối cùng (không bị cắt bỏ), nên bucket đó
+// phải hiển thị khoảng mở ("trở lên") thay vì khoảng đóng, tránh gây hiểu nhầm là không có giá trị vượt mốc.
+function behaviorBucketLabel(lo,hi,fmt,isLast=false,unit='') {
+  const suffix = unit ? ' ' + unit : '';
+  if (isLast) return fmt(lo) + suffix + ' trở lên';
+  return (lo===0 ? '<' + fmt(hi) : fmt(lo) + '–' + fmt(hi)) + suffix;
+}
 function behaviorNearDays() { return Number(screen('behavior').nearDays??14); }
 function behaviorCustomerRows(rows) {
   const f=state.filters;
@@ -2185,8 +2191,8 @@ function renderBehavior() {
   const multiGroupCount=customerRows.filter(c=>c.groupsCount>=2).length;
   const multiGroupRate=customersTrading?multiGroupCount*100/customersTrading:0;
 
-  const cycleBuckets=niceBuckets(eligibleCycles,(lo,hi)=>behaviorBucketLabel(lo,hi,n=>nf.format(n))+' ngày');
-  const orderValueBuckets=niceBuckets(orders.map(o=>o.revenue),(lo,hi)=>behaviorBucketLabel(lo,hi,n=>compactMoney(n).join(' ')));
+  const cycleBuckets=niceBuckets(eligibleCycles,(lo,hi,isLast)=>behaviorBucketLabel(lo,hi,n=>nf.format(n),isLast,'ngày'));
+  const orderValueBuckets=niceBuckets(orders.map(o=>o.revenue),(lo,hi,isLast)=>behaviorBucketLabel(lo,hi,n=>compactMoney(n).join(' '),isLast));
   const pairs=productPairCounts(orders,10);
 
   const weekdayLabels=['Th 2','Th 3','Th 4','Th 5','Th 6','Th 7','CN'];
