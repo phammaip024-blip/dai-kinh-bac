@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --disable-warning=ExperimentalWarning backend/local-server.mjs",
-    "start": "node --disable-warning=ExperimentalWarning backend/local-server.mjs",
+    "dev": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env backend/local-server.mjs",
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env backend/local-server.mjs",
     "build": "node scripts/build.mjs",
     "test": "npm run build --silent && node --disable-warning=ExperimentalWarning scripts/smoke.mjs"
   },
