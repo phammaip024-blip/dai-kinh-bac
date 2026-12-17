@@ -447,7 +447,12 @@ async function api(request, db, url, visitor) {
     return json({locked:true,needsSetup:!(await findAccount(db,'admin'))?.password_hash});
   }
   if (method==='POST' && route==='/api/logout') {
-    if (session) await db.prepare('DELETE FROM dkb_sessions WHERE id=? AND visitor=?').bind(session.id,visitor).run();
+    if (session) {
+      await db.batch([
+        db.prepare('DELETE FROM dkb_sessions WHERE id=? AND visitor=?').bind(session.id,visitor),
+        auditRow(db,session.account.username,'Đăng xuất',session.account.username)
+      ]);
+    }
     return json({locked:true,needsSetup:false},200,{'Set-Cookie':sessionCookie(request,'',0)});
   }
   if (method==='POST' && route==='/api/setup') {

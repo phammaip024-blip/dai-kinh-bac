@@ -462,13 +462,18 @@ async function authenticateAccount(db,data) {
   if (!username || typeof password!=='string' || !password.trim()) throw new HttpError(422,'Nhập tên đăng nhập và mật khẩu.');
   if (!loginNameValid(username) || password.length>100) throw new HttpError(401,'Tên đăng nhập hoặc mật khẩu không đúng.');
   const account=await findAccount(db,username);
-  if (account?.retry_at>clock()) throw new HttpError(429,'Đã có nhiều lần thử. Hãy thử lại sau 5 phút.');
+  if (account?.retry_at>clock()) {
+    await db.batch([auditRow(db,username,'Đăng nhập thất bại',username,'Tài khoản đang tạm khóa do nhập sai nhiều lần')]);
+    throw new HttpError(429,'Đã có nhiều lần thử. Hãy thử lại sau 5 phút.');
+  }
   const hash=await hashPassword(password,account?.salt || 'dkb-unknown-account');
   if (!account?.password_hash || !sameHash(hash,account.password_hash)) {
     if (account?.password_hash) {
       await db.prepare('UPDATE dkb_accounts SET failed=CASE WHEN failed>=4 THEN 0 ELSE failed+1 END,retry_at=CASE WHEN failed>=4 THEN ? ELSE 0 END WHERE username=? AND auth_version=? AND retry_at<=?')
         .bind(clock()+300,username,account.auth_version,clock()).run();
     }
+    await db.batch([auditRow(db,username,'Đăng nhập thất bại',username,
+      !account ? 'Tài khoản không tồn tại' : !account.password_hash ? 'Tài khoản chưa được cấp mật khẩu' : 'Sai mật khẩu')]);
     throw new HttpError(401,'Tên đăng nhập hoặc mật khẩu không đúng.');
   }
   const current=await findAccount(db,username);
