@@ -18,7 +18,6 @@ const icons = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
   box: '<path d="M12 3 3 8v8l9 5 9-5V8l-9-5Zm0 9 9-4m-9 4L3 8m9 4v9"/>',
-  sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>',
   eye: '<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/>',
   eyeOff: '<path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.3 21.3 0 0 1 5.06-5.94M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 7 11 7a21.3 21.3 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24M1 1l22 22"/>'
 };
@@ -88,7 +87,6 @@ const navigation = {
   orders: { title: 'Giao dịch bán hàng', heading: 'Giao dịch bán hàng', caption: 'Tra cứu đơn hàng và các dòng sản phẩm theo phạm vi được cấp.', icon: 'orders' },
   rfm: { title: 'Phân khúc RFM', heading: 'Phân khúc khách hàng RFM', caption: 'Nhận diện khách hàng trung thành, mới và có nguy cơ rời bỏ.', icon: 'users' },
   clusters: { title: 'Phân khúc khách hàng', heading: 'Phân khúc khách hàng', caption: 'Phân cụm khách hàng thật dựa trên RFM và thuộc tính B2B (ngành, khu vực, quy mô, nhóm sản phẩm).', icon: 'repeat' },
-  aiAssistant: { title: 'Trợ lý AI', heading: 'Trợ lý AI hỏi đáp dữ liệu', caption: 'Hỏi bằng tiếng Việt tự nhiên, trợ lý tự truy vấn dữ liệu kinh doanh và trả lời kèm bảng số liệu.', icon: 'sparkle' },
   import: { title: 'Nhập dữ liệu', heading: 'Nhập dữ liệu bán hàng', caption: 'Kiểm tra và lưu tệp bán hàng đã chuẩn hóa vào hệ thống demo.', icon: 'upload' },
   warehouseImport: { title: 'Nhập tồn đầu kỳ từ Excel', heading: 'Nhập tồn đầu kỳ từ Excel', caption: 'Tải file mẫu, kiểm tra và xác nhận import tồn kho ban đầu theo SKU.', icon: 'upload' }
 };
@@ -121,8 +119,7 @@ const riskLevels = [
   { id: 'insufficient', label: 'Chưa đủ dữ liệu', color: '#9aa3ad' }
 ];
 
-const state = { sectionOpen:new Set(), screens:{}, page: 'overview', data: null, filters: null, rfmDate: '', groupBy: 'month', revenueGroupBy: 'month', productGroupBy: 'month', productFilters: { group: '', product: '', sku: '', unit: '' }, customerGroupBy: 'month', behaviorRepeatGroupBy: 'month', behaviorRepeatDim: 'sector', customerRfmLookup: null, customerRfmLoading: false, overviewClusterRun: null, overviewClusterLoading: false, rfmPeriodsData: new Map(), rfmPeriodsLoading: false, segment: '', orderPage: 1, rfmPage: 1, search: '', menu: false, upload: {}, whUpload: {},
-  aiMessages: [], aiBusy: false, aiInput: '', aiHistory: null, aiHistoryLoading: false };
+const state = { sectionOpen:new Set(), screens:{}, page: 'overview', data: null, filters: null, rfmDate: '', groupBy: 'month', revenueGroupBy: 'month', productGroupBy: 'month', productFilters: { group: '', product: '', sku: '', unit: '' }, customerGroupBy: 'month', behaviorRepeatGroupBy: 'month', behaviorRepeatDim: 'sector', customerRfmLookup: null, customerRfmLoading: false, overviewClusterRun: null, overviewClusterLoading: false, rfmPeriodsData: new Map(), rfmPeriodsLoading: false, segment: '', orderPage: 1, rfmPage: 1, search: '', menu: false, upload: {}, whUpload: {} };
 
 async function api(path, options) {
   const response = await fetch(path, { credentials: 'same-origin', ...options });
@@ -1360,7 +1357,6 @@ function renderMain() {
   main.classList.toggle('page-rfm', state.page === 'rfm');
   main.classList.toggle('page-warehouseDashboard', state.page === 'warehouseDashboard');
   main.classList.toggle('page-behavior', state.page === 'behavior');
-  main.classList.toggle('page-aiAssistant', state.page === 'aiAssistant');
   if (state.data.locked || state.data.mustChange) { main.innerHTML=loginLanding(); return; }
   const page = navigation[state.page];
   const view = businessViews;
@@ -1667,12 +1663,6 @@ main.addEventListener('input', event => {
   const input = document.getElementById('order-search');
   input.focus({ preventScroll: true });
   input.setSelectionRange(selectionStart, selectionEnd);
-});
-
-main.addEventListener('submit', event => {
-  if (event.target.id !== 'ai-chat-form') return;
-  event.preventDefault();
-  void askAiQuestion();
 });
 
 main.addEventListener('dragover', event => {
