@@ -18,7 +18,9 @@ const icons = {
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
   box: '<path d="M12 3 3 8v8l9 5 9-5V8l-9-5Zm0 9 9-4m-9 4L3 8m9 4v9"/>',
-  sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>'
+  sparkle: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/>',
+  eye: '<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.3 21.3 0 0 1 5.06-5.94M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 7 11 7a21.3 21.3 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24M1 1l22 22"/>'
 };
 
 const icon = name => '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + icons[name] + '</svg>';
@@ -1491,9 +1493,21 @@ function pointAction(point) {
 }
 
 document.addEventListener('click', event => {
-  const node = event.target.closest('[data-nav],[data-action],[data-group],[data-category],[data-segment],[data-paging],[data-point],[data-order],[data-customer-orders],[data-ca-toggle]');
-  if (!node || !state.data) return;
+  const node = event.target.closest('[data-nav],[data-action],[data-group],[data-category],[data-segment],[data-paging],[data-point],[data-order],[data-customer-orders],[data-ca-toggle],[data-pw-toggle]');
+  if (!node) return;
   const d = node.dataset;
+  if (d.pwToggle !== undefined) {
+    const input = node.closest('.password-field')?.querySelector('input');
+    if (!input) return;
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    node.setAttribute('aria-pressed', String(show));
+    node.setAttribute('aria-label', show ? 'Ẩn mật khẩu' : 'Hiện mật khẩu');
+    node.innerHTML = icon(show ? 'eyeOff' : 'eye');
+    input.focus();
+    return;
+  }
+  if (!state.data) return;
   if (d.caToggle !== undefined) {
     if (state.caHidden.has(d.caToggle)) state.caHidden.delete(d.caToggle); else state.caHidden.add(d.caToggle);
     renderMain();

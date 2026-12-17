@@ -520,6 +520,17 @@ td .row-actions { flex-wrap: nowrap; }
 .recovery-verification { grid-column: 1/-1; display: flex; align-items: baseline; gap: 8px; }
 .recovery-verification input { accent-color: var(--brand); }
 .password-note { margin: 0 0 12px; }
+.password-field { position: relative; display: block; }
+.password-field input { padding-right: 38px; }
+.password-toggle {
+  position: absolute; top: 50%; right: 3px; transform: translateY(-50%);
+  display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--subtle); cursor: pointer;
+}
+.password-toggle:hover, .password-toggle:focus-visible { background: var(--brand-wash); color: var(--brand-strong); }
+.password-toggle .icon { width: 17px; height: 17px; }
+.checkbox-field { display: flex; align-items: center; gap: 8px; font-size: .87rem; font-weight: 600; color: var(--ink); }
+.checkbox-field input { accent-color: var(--brand); width: 15px; height: 15px; }
 
 /* Dashboard 03 - Phân tích sản phẩm: tinh chỉnh kiểu chữ, màu sắc và Treemap riêng cho trang này. */
 .page-productAnalytics {

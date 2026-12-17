@@ -2,6 +2,7 @@ import { snapshotDate, categories, products, customers, sales, sampleCsv } from 
 
 const cookieName = 'dkb_session';
 const sessionSeconds = 12 * 60 * 60;
+const rememberSeconds = 30 * 24 * 60 * 60;
 const maxUpload = 1024 * 1024;
 const maxRows = 1000;
 const baseHeaders = {
@@ -34,7 +35,7 @@ function clock() {
 
 function sessionCookie(request,id,age=sessionSeconds) {
   const secure = new URL(request.url).protocol === 'https:';
-  return cookieName + '=' + id + '; Path=/; HttpOnly; Max-Age=' + age +
+  return cookieName + '=' + id + '; Path=/; HttpOnly' + (age==null ? '' : '; Max-Age=' + age) +
     (secure ? '; Secure; SameSite=None; Partitioned' : '; SameSite=Lax');
 }
 
@@ -49,16 +50,17 @@ async function readSession(db, request, visitor) {
   return account?.enabled && account.password_hash && session.credential_version===account.auth_version ? {id:session.id,account} : null;
 }
 
-async function newSession(db,request,visitor,account,old,kind) {
+async function newSession(db,request,visitor,account,old,kind,remember=false) {
   const id = crypto.randomUUID();
+  const ttl = remember ? rememberSeconds : sessionSeconds;
   const statements = [
     db.prepare('DELETE FROM dkb_sessions WHERE expires<=?').bind(clock()),
-    db.prepare('INSERT INTO dkb_sessions(id,visitor,username,expires,credential_version) VALUES (?,?,?,?,?)').bind(id,visitor,account.username,clock()+sessionSeconds,account.auth_version)
+    db.prepare('INSERT INTO dkb_sessions(id,visitor,username,expires,credential_version) VALUES (?,?,?,?,?)').bind(id,visitor,account.username,clock()+ttl,account.auth_version)
   ];
   if (old) statements.push(db.prepare('DELETE FROM dkb_sessions WHERE id=? AND visitor=?').bind(old.id,visitor));
   if (kind) statements.push(auditRow(db,account.username,kind,account.username));
   await db.batch(statements);
-  return {session:{id,account},headers:{'Set-Cookie':sessionCookie(request,id)}};
+  return {session:{id,account},headers:{'Set-Cookie':sessionCookie(request,id,remember?ttl:null)}};
 }
 
 async function sessionView(db,account) {
@@ -455,8 +457,9 @@ async function api(request, db, url, visitor, env) {
     return json(await sessionView(db,account),201,headers);
   }
   if (method==='POST' && route==='/api/login') {
-    const account=await authenticateAccount(db,await jsonBody(request));
-    const {headers}=await newSession(db,request,visitor,account,session,'Đăng nhập tài khoản nội bộ');
+    const body=await jsonBody(request);
+    const account=await authenticateAccount(db,body);
+    const {headers}=await newSession(db,request,visitor,account,session,'Đăng nhập tài khoản nội bộ',body.remember===true||body.remember==='on');
     return json(await sessionView(db,account),200,headers);
   }
   if (!session) throw new HttpError(401,'Bạn cần đăng nhập để tiếp tục.');

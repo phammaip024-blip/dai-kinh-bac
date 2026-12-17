@@ -213,6 +213,12 @@ function applyAuthView(next) {
   main.focus({preventScroll:true});
 }
 
+function passwordField(name,autocomplete,{minlength,describedBy}={}) {
+  return `<span class="password-field">
+    <input name="${name}" type="password" autocomplete="${autocomplete}" required maxlength="100"${minlength?' minlength="'+minlength+'"':''}${describedBy?' aria-describedby="'+describedBy+'"':''}>
+    <button type="button" class="password-toggle" data-pw-toggle aria-label="Hiện mật khẩu" aria-pressed="false">${icon('eye')}</button>
+  </span>`;
+}
 function loginLanding() {
   const setup=state.data.needsSetup;
   const replace=state.data.mustChange;
@@ -222,11 +228,12 @@ function loginLanding() {
     'Sử dụng tài khoản nội bộ được quản trị viên cấp.';
   const fields=setup||replace ? `
     ${setup?'<label class="form-field"><span>Tên đăng nhập</span><input value="admin" readonly autocomplete="username"></label>':''}
-    <label class="form-field"><span>Mật khẩu mới</span><input name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="100" aria-describedby="password-help"></label>
+    <label class="form-field"><span>Mật khẩu mới</span>${passwordField('password','new-password',{minlength:10,describedBy:'password-help'})}</label>
     <p id="password-help" class="panel-caption">Dùng từ 10 đến 100 ký tự.</p>
-    <label class="form-field"><span>Xác nhận mật khẩu mới</span><input name="confirmation" type="password" autocomplete="new-password" required minlength="10" maxlength="100"></label>` :
+    <label class="form-field"><span>Xác nhận mật khẩu mới</span>${passwordField('confirmation','new-password',{minlength:10})}</label>` :
     `<label class="form-field"><span>Tên đăng nhập</span><input name="username" autocomplete="username" spellcheck="false" required maxlength="32"></label>
-     <label class="form-field"><span>Mật khẩu</span><input name="password" type="password" autocomplete="current-password" required maxlength="100"></label>`;
+     <label class="form-field"><span>Mật khẩu</span>${passwordField('password','current-password')}</label>
+     <label class="checkbox-field"><input type="checkbox" name="remember"> Ghi nhớ đăng nhập trên thiết bị này</label>`;
   return `<section class="panel login-panel"><div class="auth-brand">${brandIdentity()}</div>
     <h1>${title}</h1><p class="panel-caption">${html(caption)}</p>
     <form id="auth-form" class="auth-form" data-mode="${setup?'setup':replace?'password/change':'login'}">
