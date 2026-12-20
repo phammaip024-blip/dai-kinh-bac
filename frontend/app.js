@@ -136,7 +136,7 @@ function notify(message) {
   const toast = document.querySelector('#toast');
   toast.textContent = message;
   clearTimeout(notify.timer);
-  notify.timer = setTimeout(() => { toast.textContent = ''; }, 4800);
+  notify.timer = setTimeout(() => { toast.textContent = ''; }, message.length > 90 ? 9000 : 4800);
 }
 
 function hashPage() {
@@ -169,6 +169,7 @@ function defaultFilters(date) {
 }
 
 function installData(data, reset) {
+  const previousDate = state.data?.date;
   state.data = data;
   state.customers = new Map(data.customers.map(row => [row.code, row]));
   state.products = new Map(data.products.map(row => [row.code, row]));
@@ -200,11 +201,24 @@ function installData(data, reset) {
     state.clusterCompareResult = null;
     state.behaviorTrendGroup = 'month';
     state.caHidden = new Set();
-  } else if (state.filters.range === 'year') {
-    const next = defaultFilters(data.date);
-    state.filters.start = next.start;
-    state.filters.end = next.end;
+  } else {
+    followLatestDate(previousDate, data.date);
   }
+}
+
+// Khi có đơn mới làm ngày dữ liệu mới nhất tăng lên, bộ lọc đang bám theo
+// ngày mới nhất sẽ được mở rộng để đơn vừa lưu hiện ngay trên Tổng quan.
+function followLatestDate(previousDate, latestDate) {
+  const f = state.filters;
+  if (f.range === 'year') {
+    const next = defaultFilters(latestDate);
+    f.start = next.start;
+    f.end = next.end;
+    return;
+  }
+  if (!previousDate || !latestDate || latestDate <= previousDate || f.end !== previousDate) return;
+  if (f.range === 'custom') f.end = latestDate;
+  else applyRange(f.range);
 }
 
 function renderShell() {
@@ -1213,8 +1227,7 @@ function overviewStatusGrid(trackingOrders, fullTotalByCode) {
   const profile = state.data.profile;
   const cards = [
     statusDonut('Tình trạng giao hàng', 'Trên các đơn chưa hủy trong kỳ', statusCounts(trackingOrders, 'deliveryStatus', 'delivered', 'pending'), 'Hoàn thành', 'Chưa hoàn thành'),
-    profile.canFinance ? statusDonut('Tình trạng thanh toán', 'Trên tổng giá trị đơn, không phân biệt theo sản phẩm lọc', paymentCounts(trackingOrders, fullTotalByCode), 'Đã thanh toán', 'Chưa thanh toán') : '',
-    statusDonut('Tình trạng ghi doanh số', 'Trên các đơn chưa hủy trong kỳ', statusCounts(trackingOrders, 'revenueRecorded', 'recorded', 'unrecorded'), 'Đã ghi', 'Chưa ghi')
+    profile.canFinance ? statusDonut('Tình trạng thanh toán', 'Trên tổng giá trị đơn, không phân biệt theo sản phẩm lọc', paymentCounts(trackingOrders, fullTotalByCode), 'Đã thanh toán', 'Chưa thanh toán') : ''
   ].filter(Boolean);
   return `<div class="status-grid">${cards.join('')}</div>`;
 }
@@ -1242,6 +1255,43 @@ function overviewRankings(rows) {
   </div>`;
 }
 
+function overdueDebtTotal() {
+  const paidMap = new Map();
+  for (const payment of state.data.payments) paidMap.set(payment.order_code, (paidMap.get(payment.order_code) ?? 0) + payment.amount);
+  const cutoff = shiftDays(today(), -30);
+  let total = 0;
+  for (const order of getOrders(state.data.rows.filter(validSale))) {
+    const balance = order.total - (paidMap.get(order.code) ?? 0);
+    if (balance > 0 && order.date <= cutoff) total += balance;
+  }
+  return total;
+}
+function overdueDebtCard() {
+  const [amount, unit] = compactMoney(overdueDebtTotal());
+  return `<article class="kpi">
+    <div class="kpi-top"><span class="kpi-icon">${icon('money')}</span>Công nợ quá hạn</div>
+    <p class="kpi-amount" title="Tổng số dư chưa thu của các đơn hợp lệ đã quá 30 ngày kể từ ngày bán.">${amount}<small>${unit}</small></p>
+    <a class="kpi-link" href="#finance" data-nav="finance">Xem công nợ →</a>
+  </article>`;
+}
+function pendingQuoteCard(f) {
+  const count = state.data.quotes.filter(q => q.status === 'sent' && q.created >= f.start && q.created <= f.end).length;
+  return kpiCard('Báo giá đang chờ phản hồi', 'orders', nf.format(count), '', 'Số báo giá đã gửi (status "sent"), có ngày tạo trong kỳ lọc, chưa được khách phản hồi.');
+}
+function quoteConversionCard(f) {
+  const inRange = state.data.quotes.filter(q => ['sent','accepted','rejected','converted'].includes(q.status) && q.created >= f.start && q.created <= f.end);
+  const converted = inRange.filter(q => q.status === 'converted').length;
+  const rate = inRange.length ? converted * 100 / inRange.length : null;
+  return kpiCard('Tỷ lệ chuyển đổi báo giá', 'repeat', rate === null ? '—' : percent(rate), '', 'Số báo giá đã chuyển thành đơn hàng / tổng số báo giá đã gửi, được chấp nhận, bị từ chối hoặc đã chuyển đổi, có ngày tạo trong kỳ lọc.');
+}
+function highRiskCustomerCard() {
+  const count = churnRiskRows().filter(r => r.riskLevel === 'high').length;
+  return `<article class="kpi">
+    <div class="kpi-top"><span class="kpi-icon">${icon('shield')}</span>Khách hàng rủi ro cao</div>
+    <p class="kpi-amount" title="Số khách hàng được xếp mức rủi ro rời bỏ cao theo quy tắc chu kỳ mua hàng (xem trang Phân tích khách hàng thông minh).">${nf.format(count)}</p>
+    <a class="kpi-link" href="#churnRisk" data-nav="churnRisk">Xem phân tích →</a>
+  </article>`;
+}
 function renderOverview() {
   const f = state.filters;
   const rows = scopedRows(f.start,f.end).filter(validSale);
@@ -1253,14 +1303,14 @@ function renderOverview() {
   const range = interval ? 'Kỳ trước: ' + dateLabel(interval[0]) + ' – ' + dateLabel(interval[1]) : '';
   const delta = key => previous && previous[key] ? 100 * (current[key] - previous[key]) / previous[key] : null;
   const [revenue, revenueUnit] = compactMoney(current.revenue);
-  const [aov, aovUnit] = compactMoney(current.aov);
+  const profile = state.data.profile;
   return filters() + `<div class="kpi-grid" aria-label="Các chỉ số kinh doanh">
-    ${kpiCard('Tổng doanh số', 'money', revenue, revenueUnit, showMoney(current.revenue), delta('revenue'), range)}
+    ${kpiCard('Tổng doanh thu', 'money', revenue, revenueUnit, showMoney(current.revenue), delta('revenue'), range)}
     ${kpiCard('Tổng đơn hàng', 'orders', nf.format(current.orders), '', '', delta('orders'), range)}
     ${kpiCard('Khách hàng giao dịch', 'users', nf.format(current.customers), '', '', delta('customers'), range)}
-    ${kpiCard('Giá trị trung bình mỗi đơn', 'money', aov, aovUnit, showMoney(current.aov), delta('aov'), range)}
-    ${kpiCard('Số SKU bán được', 'box', nf.format(current.skus), '', '', delta('skus'), range)}
-    ${kpiCard('Tỷ lệ mua lặp lại', 'repeat', percent(current.repeat), '', 'Khách hàng có ít nhất 2 đơn / tổng khách hàng có đơn', previous?.customers ? current.repeat - previous.repeat : null, range, true)}
+    ${profile.canFinance ? overdueDebtCard() : pendingQuoteCard(f)}
+    ${quoteConversionCard(f)}
+    ${highRiskCustomerCard()}
   </div>
   <div class="charts">${trendChart(rows, false, comparisonSeries)}${donutChart(rows, {
     mode: 'orders', title: 'Nhóm sản phẩm theo số đơn', caption: 'Số đơn có sản phẩm thuộc nhóm trong kỳ',
@@ -1270,8 +1320,7 @@ function renderOverview() {
   ${overviewStatusGrid(
     getOrders(scopedRows(f.start, f.end).filter(row => row.status !== 'canceled')),
     new Map(getOrders(scopedRows(f.start, f.end, false).filter(row => row.status !== 'canceled')).map(o => [o.code, o.total]))
-  )}
-  ${ordersTable(getOrders(rows), true)}`;
+  )}`;
 }
 
 function renderOrders() {
