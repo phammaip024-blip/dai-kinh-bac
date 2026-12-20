@@ -1,7 +1,7 @@
 const dayInMs = 86400000;
 const analyticsDay = value => Date.parse(value + 'T00:00:00Z');
 const analyticsDate = value => new Date(value).toISOString().slice(0, 10);
-const rfmDefaults = { method:'fixed', percentiles:[20,40,60,80], riskDays:90, lostDays:180, recency:[30,60,90,180], frequency:[2,3,6,10], monetary:[15000000,45000000,120000000,250000000] };
+const rfmDefaults = { method:'fixed', percentiles:[20,40,60,80], riskDays:90, lostDays:180, newDays:45, recency:[30,60,90,180], frequency:[2,3,6,10], monetary:[15000000,45000000,120000000,250000000] };
 const validSale = row => !row.status || ['confirmed','completed'].includes(row.status);
 const rowValue = row => row.qty * row.price;
 
@@ -39,9 +39,9 @@ function calculateRfm(items, period, config) {
     row.fScore = useQuantiles ? quantileScore(row.f, thresholds.f) : 1 + config.frequency.filter(t => row.f >= t).length;
     row.mScore = useQuantiles ? quantileScore(row.m, thresholds.m) : 1 + config.monetary.filter(t => row.m >= t).length;
     row.score = '' + row.rScore + row.fScore + row.mScore;
-    row.segment = row.r > config.lostDays ? 'lost' : row.r > config.riskDays ? 'risk' :
-      row.rScore >= 4 && row.fScore >= 4 && row.mScore >= 4 && row.f >= 5 ? 'champion' :
-      row.f >= 5 ? 'loyal' : row.f === 1 && row.r <= 45 ? 'new' : 'growing';
+    row.segment = row.r > config.lostDays ? 'lost' : row.r > config.riskDays ? 'risk' : row.f === 0 ? 'risk' :
+      row.rScore >= 4 && row.fScore >= 4 && row.mScore >= 4 ? 'champion' :
+      row.fScore >= 4 ? 'loyal' : row.f === 1 && row.r <= config.newDays ? 'new' : 'growing';
   }
   return rows.sort((a,b) => b.m-a.m || a.r-b.r || a.code.localeCompare(b.code));
 }

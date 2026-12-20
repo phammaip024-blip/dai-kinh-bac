@@ -1649,7 +1649,8 @@ function renderConfig() {
     <form id="rfm-config"><div class="form-grid">
       ${formField('method','Phương pháp',config.method,{list:[['fixed','Ngưỡng cố định'],['quantile','Phân vị trên tập khách hàng']]})}
       <div></div>${formField('riskDays','Có nguy cơ sau (ngày)',config.riskDays,{type:'number',min:1,max:1000,required:true})}
-      ${formField('lostDays','Đã rời bỏ sau (ngày)',config.lostDays,{type:'number',min:2,max:3650,required:true})}</div>
+      ${formField('lostDays','Đã rời bỏ sau (ngày)',config.lostDays,{type:'number',min:2,max:3650,required:true})}
+      ${formField('newDays','Số ngày tối đa để coi là khách mới',config.newDays,{type:'number',min:1,max:config.riskDays,required:true})}</div>
       ${Object.entries(labels).map(([key,label])=>`<fieldset class="threshold-set"><legend>${label}</legend>
         ${config[key].map((value,i)=>formField(key+i,'Mốc '+(i+1),value,{type:'number',min:0,required:true})).join('')}</fieldset>`).join('')}
       <p class="form-error" role="alert" hidden></p><button class="btn primary" type="submit">Lưu quy tắc</button></form>
@@ -2342,22 +2343,13 @@ function renderRfm() {
         aria-pressed="${state.segment===s.id}"><span class="segment-label"><i class="swatch" style="background:${s.color}"></i>${s.label}</span>
         <strong>${nf.format(counts.get(s.id).count)}</strong></button>`).join('')}</div>
     </section>
-    <div class="pair-grid">
-      ${donutChart(all,{mode:'items',groupBy:item=>item.segment,title:'Số lượng khách hàng theo phân khúc',
-        caption:'Đếm theo mã khách hàng duy nhất',emptyMessage:'Chưa có khách hàng được phân tích.',centerLabel:'Khách hàng',
-        filterKey:'segment',colorBy:id=>byId(segments,'id',id).color,labelFor:id=>byId(segments,'id',id).label,legendLabel:'Lọc theo phân khúc',richTooltip:true})}
-      <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo phân khúc RFM</h2><p>Tổng giá trị M trong kỳ đánh giá · bấm để lọc</p></div></div>
+    <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo phân khúc RFM</h2><p>Tổng giá trị M trong kỳ đánh giá · bấm để lọc</p></div></div>
       ${paintRanking(segmentRevenueItems,key=>byId(segments,'id',key).label,'revenue','rfm-segment-filter','đơn',item=>byId(segments,'id',item.key).color)}</section>
-    </div>
     <div class="pair-grid">${rfmHeatmapChart(all)}${rfmScatterChart(all,item=>byId(segments,'id',item.segment).color)}</div>
     ${rfmPeriodTrendChart(periods)}
     <section class="panel rfm-distribution"><h2>Cơ cấu phân khúc</h2><p class="panel-caption">${all.length} khách hàng được phân tích</p>
-      ${all.length?`<div class="segment-bar" aria-label="Tỷ trọng khách hàng theo phân khúc">${segments.filter(s=>counts.get(s.id).count).map(s=>
-        `<button type="button" data-segment="${s.id}" title="${s.label} · ${percent(counts.get(s.id).count*100/all.length)}"
-          aria-label="${s.label}" style="flex:${counts.get(s.id).count};background:${s.color}"></button>`).join('')}</div>`:''}
-      <details class="distribution-detail"><summary>Xem tỷ trọng và giá trị mua</summary>
-      ${gridTable(['Phân khúc',['Khách hàng',true],['Tỷ trọng',true],['Giá trị mua',true],'Hướng chăm sóc'],summary)}</details></section>`+
-    tableSection(current?.label??'Kết quả phân khúc','R tính bằng ngày, F là số đơn trong kỳ và M là doanh số trong kỳ.',
+      ${gridTable(['Phân khúc',['Khách hàng',true],['Tỷ trọng',true],['Giá trị mua',true],'Hướng chăm sóc'],summary)}</section>`+
+    tableSection(current?.label??'Kết quả phân khúc','R tính bằng ngày, F là số đơn trong kỳ và M là doanh thu trong kỳ.',
       ['Mã khách hàng','Tên khách hàng',['R (ngày)',true],['F (đơn)',true],['M (VND)',true],['Điểm R',true],['Điểm F',true],['Điểm M',true],'Phân khúc','Nhân viên phụ trách'],
       sortedResults.map(item=>{
         const segment=byId(segments,'id',item.segment);
@@ -2370,8 +2362,22 @@ function renderRfm() {
       'rfm',12,`<div class="row-actions">
         ${current?'<button class="btn" type="button" data-segment="">Xem tất cả</button>':''}${button('Xuất Excel','rfm-export')}</div>`)+
     `<details class="panel method"><summary>Cách đọc kết quả RFM</summary>
-      <p>R đo số ngày kể từ lần mua hợp lệ gần nhất tính đến ngày đánh giá. F đếm các đơn hợp lệ khác nhau và M cộng doanh số trong kỳ đã chọn.</p>
-      <p>Phân khúc rời bỏ là cảnh báo dựa trên quy tắc. Phương pháp chấm điểm của kết quả đang xem là <strong>${(state.rfmRun?.run?.settings??state.data.config).method==='quantile'?'phân vị':'ngưỡng cố định'}</strong>.</p></details>`;
+      <p>R đo số ngày kể từ lần mua hợp lệ gần nhất tính đến ngày đánh giá. F đếm các đơn hợp lệ khác nhau và M cộng doanh thu trong kỳ đã chọn.</p>
+      <p>Phân khúc rời bỏ là cảnh báo dựa trên quy tắc. Phương pháp chấm điểm của kết quả đang xem là <strong>${(state.rfmRun?.run?.settings??state.data.config).method==='quantile'?'phân vị':'ngưỡng cố định'}</strong>.</p>
+      ${rfmSegmentRuleTable(state.rfmRun?.run?.settings??state.data.config)}</details>`;
+}
+function rfmSegmentRuleTable(config) {
+  return `<h3>Quy tắc chia nhóm đang áp dụng</h3>
+    ${gridTable(['Điều kiện (xét theo thứ tự, khớp đầu tiên quyết định nhóm)','Nhóm'],[
+      [cell('R > '+config.lostDays+' ngày'),cell(byId(segments,'id','lost').label)],
+      [cell('R > '+config.riskDays+' ngày'),cell(byId(segments,'id','risk').label)],
+      [cell('F = 0 (không có đơn nào trong kỳ phân tích)'),cell(byId(segments,'id','risk').label)],
+      [cell('Điểm R, F, M đều từ 4/5 trở lên'),cell(byId(segments,'id','champion').label)],
+      [cell('Điểm F từ 4/5 trở lên'),cell(byId(segments,'id','loyal').label)],
+      [cell('F = 1 và R ≤ '+config.newDays+' ngày'),cell(byId(segments,'id','new').label)],
+      [cell('Còn lại'),cell(byId(segments,'id','growing').label)]
+    ])}
+    <p>Ngưỡng ngày (riskDays, lostDays, newDays) lấy từ Cấu hình RFM của đúng lần phân khúc đang xem — có thể khác cấu hình hiện hành nếu đã đổi quy tắc sau khi chạy.</p>`;
 }
 function rfmDetail(code) {
   const item=rfmRows().find(row=>row.code===code);
@@ -2870,7 +2876,7 @@ function riskDetail(code) {
     null,undefined,true);
 }
 function configEquivalent(a,b) {
-  if (!a||!b||a.method!==b.method||a.riskDays!==b.riskDays||a.lostDays!==b.lostDays) return false;
+  if (!a||!b||a.method!==b.method||a.riskDays!==b.riskDays||a.lostDays!==b.lostDays||(a.newDays??45)!==(b.newDays??45)) return false;
   const same=key=>JSON.stringify(a[key])===JSON.stringify(b[key]);
   return same('percentiles')&&same('recency')&&same('frequency')&&same('monetary');
 }
@@ -3476,7 +3482,7 @@ main.addEventListener('submit',async event=>{
   event.preventDefault();
   const form=event.target;
   const source=formObject(form);
-  const data={method:source.method,riskDays:source.riskDays,lostDays:source.lostDays,revision:state.data.config.revision};
+  const data={method:source.method,riskDays:source.riskDays,lostDays:source.lostDays,newDays:source.newDays,revision:state.data.config.revision};
   for (const key of ['recency','frequency','monetary','percentiles']) data[key]=[0,1,2,3].map(index=>source[key+index]);
   const submit=form.querySelector('[type=submit]');
   submit.disabled=true;

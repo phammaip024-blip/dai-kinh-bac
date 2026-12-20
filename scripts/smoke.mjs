@@ -651,7 +651,7 @@ await post('rfm/run',{start:'2026-01-01',end:'2026-11-30',asOf:'2026-11-30',bran
 
 manager=await role('manager');
 let run=await post('rfm/run',{start:'2026-01-01',end:'2026-11-30',asOf:'2026-11-30',branch:'NAM'},201);
-assert.ok(run.results.some(item=>item.code==='QA-CUSTOMER'&&item.f===1&&item.m===25800000&&item.r===1));
+assert.ok(run.results.some(item=>item.code==='QA-CUSTOMER'&&item.f===1&&item.m===25800000&&item.r===1&&item.segment==='new'));
 assert.equal(run.run.settings.method,'quantile');
 let staff=await role('lan');
 assert.ok(staff.rows.every(row=>staff.customers.some(customer=>customer.code===row.customer)));

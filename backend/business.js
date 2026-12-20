@@ -211,7 +211,8 @@ async function allSales(db,account,customerMap,{demoMode='real'}={}) {
 
 async function getConfig(db) {
   const item = await db.prepare('SELECT value, revision FROM analytics_settings WHERE id=?').bind('rfm').first();
-  return item ? {...JSON.parse(item.value),revision:item.revision} : {...rfmDefaults,revision:''};
+  // Gộp với rfmDefaults để cấu hình đã lưu trước khi thêm trường mới (vd. newDays) vẫn có giá trị mặc định hợp lệ.
+  return item ? {...rfmDefaults,...JSON.parse(item.value),revision:item.revision} : {...rfmDefaults,revision:''};
 }
 function decodeQuote(item) {
   return {...item,lines:JSON.parse(item.lines)};
@@ -2173,12 +2174,13 @@ async function saveRfmConfig(db,account,data) {
   const method = data.method;
   const riskDays = asInteger(data.riskDays,1,1000);
   const lostDays = asInteger(data.lostDays,riskDays+1,3650);
+  const newDays = asInteger(data.newDays,1,riskDays);
   function thresholds(key,min,max) {
     if (!Array.isArray(data[key]) || data[key].length !== 4) throw new HttpError(422,'Mỗi nhóm ngưỡng cần đúng bốn giá trị.');
     return data[key].map((value,index,items) => asInteger(value,index ? +items[index-1]+1 : min,max));
   }
   if (!['fixed','quantile'].includes(method)) throw new HttpError(422,'Chọn phương pháp chấm điểm hợp lệ.');
-  const config = {method,riskDays,lostDays,percentiles:thresholds('percentiles',1,99),
+  const config = {method,riskDays,lostDays,newDays,percentiles:thresholds('percentiles',1,99),
     recency:thresholds('recency',1,3650),frequency:thresholds('frequency',1,10000),monetary:thresholds('monetary',0,1e14)};
   return saveRecord(db,'analytics_settings',{id:'rfm',value:JSON.stringify(config)},previous.revision,account.username,'Cập nhật quy tắc RFM',method);
 }
