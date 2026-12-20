@@ -2203,10 +2203,7 @@ function renderBehavior() {
   const avgFrequency=customersTrading?orders.length/customersTrading:0;
   const eligibleCycles=customerRows.filter(c=>c.cycle!=null).map(c=>c.cycle);
   const avgCycle=eligibleCycles.length?eligibleCycles.reduce((s,c)=>s+c,0)/eligibleCycles.length:null;
-  const aov=orders.length?orders.reduce((s,o)=>s+o.revenue,0)/orders.length:0;
   const avgSkuPerOrder=orders.length?orders.reduce((s,o)=>s+o.skuCount,0)/orders.length:0;
-  const dueList=customerRows.filter(c=>c.status==='near'||c.status==='overdue')
-    .sort((a,b)=>(b.daysSince-b.cycle)-(a.daysSince-a.cycle));
   const multiGroupCount=customerRows.filter(c=>c.groupsCount>=2).length;
   const multiGroupRate=customersTrading?multiGroupCount*100/customersTrading:0;
 
@@ -2262,12 +2259,9 @@ function renderBehavior() {
     `<div class="kpi-grid" aria-label="Các chỉ số hành vi mua hàng B2B">
       ${kpiCard('Tần suất mua hàng trung bình','repeat',one.format(avgFrequency),'đơn/khách')}
       ${kpiCard('Chu kỳ mua hàng trung bình','calendar',avgCycle==null?'—':one.format(avgCycle),avgCycle==null?'':'ngày',undefined,undefined,avgCycle==null?'Chưa đủ dữ liệu':('Trong số '+nf.format(eligibleCycles.length)+' khách đủ điều kiện'))}
-      ${kpiCard('Giá trị trung bình mỗi đơn','money',...compactMoney(aov),showMoney(aov))}
       ${kpiCard('Số mã hàng trung bình mỗi đơn','box',one.format(avgSkuPerOrder),'mã/đơn')}
-      ${kpiCard('Khách sắp/đã đến hạn mua tiếp theo','orders',nf.format(dueList.length),'khách',undefined,undefined,'Ngưỡng '+behaviorNearDays()+' ngày')}
       ${kpiCard('Tỷ lệ khách mua từ 2+ nhóm sản phẩm','grid',percent(multiGroupRate),'')}
     </div>`+
-    repeatZone+
     `<div class="pair-grid">${trendChart(rows,false,null,{groupKey:'behaviorTrendGroup',mode:'orders',allowWeek:true,allowDay:false,allowYear:false,title:'Xu hướng tần suất đặt hàng',zoomable:true})}
       ${histogramChart(cycleBuckets,{title:'Phân bố chu kỳ mua hàng',caption:'Số khách hàng theo số ngày giữa hai lần mua liên tiếp (chỉ khách đủ dữ liệu)',interactive:true})}</div>`+
     `<div class="pair-grid">${matrixHeatmapChart({title:'Thời điểm đặt hàng phổ biến',caption:'Số đơn hàng theo thứ trong tuần và tháng',
@@ -2277,15 +2271,12 @@ function renderBehavior() {
         rowLabels:groupLabels,colLabels:sectorLabels,valueFor:(r,c)=>groupSectorGrid[r][c],
         tipFor:(r,c,v)=>groupLabels[r]+' · '+sectorLabels[c]+' · '+showMoney(v)})}</div>`+
     `<div class="pair-grid">${histogramChart(orderValueBuckets,{title:'Phân bố giá trị đơn hàng',caption:'Số đơn hàng theo khoảng giá trị',interactive:true})}
-      <section class="panel"><div class="panel-head"><div><h2>Top 10 cặp sản phẩm thường mua cùng nhau</h2><p>Số đơn có cả hai sản phẩm · Support = số đơn có cặp / tổng số đơn</p></div></div>
-      ${productPairRanking(pairs)}</section></div>`+
-    `<div class="pair-grid">${behaviorScatterChart(customerRows,
+      ${behaviorScatterChart(customerRows,
         {id:'orders',label:'Số đơn',value:c=>c.orders,format:nf.format},
-        {id:'aov',label:'Giá trị TB/đơn',value:c=>c.aov,format:n=>compactMoney(n).join(' ')})}
-      ${tableSection('Khách sắp hoặc đã đến hạn mua tiếp theo','Ngưỡng '+behaviorNearDays()+' ngày trước chu kỳ ước tính',
-        ['Khách hàng','Chu kỳ TB (ngày)','Số ngày từ lần mua gần nhất','Ngày mua tiếp theo','Trạng thái'],
-        dueList.map(c=>[td(linkButton(customerName(c.code),'customer-detail',c.code)),numberCell(c.cycle),numberCell(c.daysSince),
-          cell(dateLabel(c.nextDue)),td(statusBadge(behaviorStatusLabels[c.status],behaviorStatusTone[c.status]))]))}</div>`+
+        {id:'aov',label:'Giá trị TB/đơn',value:c=>c.aov,format:n=>compactMoney(n).join(' ')})}</div>`+
+    `<section class="panel"><div class="panel-head"><div><h2>Top 10 cặp sản phẩm thường mua cùng nhau</h2><p>Số đơn có cả hai sản phẩm · Support = số đơn có cặp / tổng số đơn</p></div></div>
+      ${productPairRanking(pairs)}</section>`+
+    repeatZone+
     tableSection('Hành vi mua theo khách hàng','Bấm tên khách hàng để xem hồ sơ, RFM và cụm K-Means hiện có.',
       behaviorTableHeaders(),
       sorted.map(c=>[cell(c.code),td(linkButton(customerName(c.code),'customer-detail',c.code)),cell(state.customers.get(c.code)?.sector),
