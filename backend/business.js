@@ -200,12 +200,13 @@ function permittedCustomer(account, customerMap, code) {
 async function allSales(db,account,customerMap,{demoMode='real'}={}) {
   const salesScope = account.role === 'sales';
   const demoFilter = demoMode==='all' ? '1=1' : demoMode==='demo' ? 'o.demo_batch IS NOT NULL' : 'o.demo_batch IS NULL';
-  const query = 'SELECT l.order_code AS "order", o.sale_date AS date, o.customer, l.line_code AS line, l.sku, l.quantity AS qty, l.unit_price AS price, o.branch, o.status, o.delivery_status AS deliveryStatus, o.revenue_recorded AS revenueRecorded FROM sales_lines l JOIN orders o ON o.code=l.order_code JOIN customers c ON c.code=o.customer LEFT JOIN customer_directory d ON d.code=o.customer WHERE ' + demoFilter;
+  const query = 'SELECT l.order_code AS "order", o.sale_date AS date, o.customer, l.line_code AS line, l.sku, l.quantity AS qty, l.unit_price AS price, o.branch, o.status, o.delivery_status AS deliveryStatus, o.revenue_recorded AS revenueRecorded, o.sales_rep AS salesRep FROM sales_lines l JOIN orders o ON o.code=l.order_code JOIN customers c ON c.code=o.customer LEFT JOIN customer_directory d ON d.code=o.customer WHERE ' + demoFilter;
   const scopedQuery = query + ' AND (CASE WHEN d.code IS NULL THEN c.owner ELSE d.owner END) = ?';
   const imports = salesScope ? await dbRows(db,scopedQuery,account.username) : await dbRows(db,query);
   const archived = demoMode==='demo' ? [] : archivedOrders;
   return [...archived.filter(row => canSeeCustomer(account,customerMap.get(row.customer))),...imports]
-    .filter(row => canSeeCustomer(account,customerMap.get(row.customer)));
+    .filter(row => canSeeCustomer(account,customerMap.get(row.customer)))
+    .map(row => row.salesRep ? row : {...row,salesRep:customerMap.get(row.customer)?.owner ?? null});
 }
 
 async function getConfig(db) {

@@ -1752,7 +1752,8 @@ function renderAnalytics() {
   }
   const mom=growthInfo(-1);
   const yoy=growthInfo(-12);
-  const byBranch=aggregateBy(rows,row=>row.branch);
+  const bySalesRep=aggregateBy(rows,row=>row.salesRep||'');
+  const salesRepName=code=>code?(state.data.ownerNames[code]??code):'Chưa xác định';
 
   return filters()+`<div class="kpi-grid" aria-label="Các chỉ số doanh thu">
     ${kpiCard('Tổng doanh thu','money',...compactMoney(metrics.revenue),showMoney(metrics.revenue))}
@@ -1764,12 +1765,8 @@ function renderAnalytics() {
   </div>
   <div class="charts">${trendChart(rows,false,null,{groupKey:'revenueGroupBy',allowDay:true,zoomable:true})}${yearComparisonChart(monthlyMap,months,f)}</div>
   ${growthRateChart(monthlyMap,months)}
-  <div class="pair-grid">
-    <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo nhân viên kinh doanh</h2><p>Theo người bán được ghi nhận ở giao dịch</p></div></div>
-      <p class="empty">Chưa có dữ liệu nhân viên bán.</p></section>
-    <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo chi nhánh</h2><p>Sắp xếp từ cao xuống thấp</p></div></div>
-      ${paintRanking(byBranch,branchName,'revenue')}</section>
-  </div>
+  <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo nhân viên kinh doanh</h2><p>Theo người bán được ghi nhận ở giao dịch, đơn chưa xác định dùng nhân viên phụ trách khách hàng</p></div></div>
+    ${paintRanking(bySalesRep,salesRepName,'revenue')}</section>
   ${transactionsTable(rows)}`;
 }
 
