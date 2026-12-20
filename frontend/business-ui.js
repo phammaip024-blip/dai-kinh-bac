@@ -2388,31 +2388,13 @@ function prepareRfmView() {
 }
 
 const clusterAttrLabels={rfm:'RFM (Recency, Frequency, Monetary)',industry:'Ngành (lĩnh vực)',region:'Khu vực (chi nhánh Bắc/Nam)',companySize:'Quy mô doanh nghiệp',productGroup:'Nhóm sản phẩm nổi bật'};
-// Gợi ý tên nghiệp vụ cho một cụm K-Means dựa trên hồ sơ (avgR/avgF/avgM) của ĐÚNG lần chạy hiện tại,
-// áp lại công thức tính hạng của calculateRfm (shared/analytics.js) lên giá trị trung bình của cụm —
-// không ánh xạ cố định theo mã cụm, nên đổi K hay chạy lại không làm lệch tên nếu hồ sơ cụm tương tự.
-function clusterRfmTier(cluster,config) {
-  if (cluster.avgR==null||cluster.avgF==null||cluster.avgM==null) return null;
-  return {
-    rTier:5-config.recency.filter(t=>cluster.avgR>t).length,
-    fTier:1+config.frequency.filter(t=>cluster.avgF>=t).length,
-    mTier:1+config.monetary.filter(t=>cluster.avgM>=t).length
-  };
+// Tên gợi ý nay được tính ở backend (readClusterRun(), backend/business.js) theo phân vị của chính lần
+// chạy — ở đây chỉ đọc lại cluster.suggestion, không tự tính nữa.
+function suggestClusterLabel(cluster) {
+  return cluster.suggestion ?? {category:'neutral',name:'Cụm '+cluster.cluster,reason:'Không có đủ dữ liệu R/F/M trong cụm này để gợi ý tên nghiệp vụ.'};
 }
-function suggestClusterLabel(cluster,config) {
-  const fallback='Cụm '+cluster.cluster;
-  const tier=clusterRfmTier(cluster,config);
-  if (!tier) return {category:'neutral',name:fallback,reason:'Không có đủ dữ liệu R/F/M trong cụm này để gợi ý tên nghiệp vụ.'};
-  const {rTier,fTier,mTier}=tier;
-  if (rTier<=2&&mTier>=3) return {category:'at_risk',name:'Khách hàng có nguy cơ rời bỏ',reason:'Từng mua có giá trị nhưng lần mua gần nhất đã lâu so với các cụm khác trong kỳ.'};
-  if (rTier>=4&&fTier>=4&&mTier>=4) return {category:'vip',name:'Khách hàng VIP',reason:'Mua gần đây, mua thường xuyên và tổng giá trị mua cao so với các cụm khác trong kỳ.'};
-  if (fTier>=3&&rTier>=3) return {category:'frequent',name:'Khách hàng thường xuyên',reason:'Mua lặp lại đều và lần mua gần nhất còn gần so với các cụm khác trong kỳ.'};
-  if (rTier>=4&&fTier<=2) return {category:'potential',name:'Khách hàng tiềm năng / mới',reason:'Mới mua gần đây nhưng số đơn còn ít so với các cụm khác trong kỳ — cần nuôi dưỡng để thành khách thường xuyên.'};
-  if (fTier<=2&&mTier<=2&&rTier<=3) return {category:'low_activity',name:'Khách hàng ít giao dịch',reason:'Tần suất và tổng giá trị mua đều thấp so với các cụm khác trong kỳ.'};
-  return {category:'neutral',name:fallback,reason:'Đặc điểm cụm chưa rõ rệt để gán nhãn nghiệp vụ — xem chỉ số chi tiết bên dưới.'};
-}
-function clusterDisplayName(cluster,config) {
-  return cluster.name||suggestClusterLabel(cluster,config).name;
+function clusterDisplayName(cluster) {
+  return cluster.name||suggestClusterLabel(cluster).name;
 }
 function clusterInputsCaption(run) {
   const labels=Object.keys(clusterAttrLabels).filter(key=>run.attributes?.[key]).map(key=>clusterAttrLabels[key]);
@@ -2651,13 +2633,13 @@ function renderClusters() {
       <p>Mỗi lần chạy là một phiên độc lập, lưu đầy đủ tham số (K, thuộc tính, cách chuẩn hóa, seed) để có thể xem lại hoặc so sánh. Đổi tên cụm chỉ thay đổi tên hiển thị, không thay đổi kết quả thuật toán.</p>
       <h3>Đối chiếu tên gợi ý K-Means với phân khúc RFM</h3>
       ${gridTable(['Nhóm K-Means (tên gợi ý)','Phân khúc RFM tương ứng'],[
-        [cell('Khách hàng VIP'),cell('champion')],
-        [cell('Khách hàng thường xuyên'),cell('loyal')],
-        [cell('Khách hàng tiềm năng / mới'),cell('new + growing')],
-        [cell('Khách hàng có nguy cơ rời bỏ'),cell('risk')],
-        [cell('Khách hàng ít giao dịch'),cell('(gần với) lost')]
+        [cell('Khách hàng VIP'),cell(byId(segments,'id','champion').label)],
+        [cell('Khách hàng thường xuyên'),cell(byId(segments,'id','loyal').label)],
+        [cell('Khách hàng tiềm năng / mới'),cell(byId(segments,'id','new').label+' + '+byId(segments,'id','growing').label)],
+        [cell('Khách hàng có nguy cơ rời bỏ'),cell(byId(segments,'id','risk').label)],
+        [cell('Khách hàng ít giao dịch'),cell('(gần với) '+byId(segments,'id','lost').label)]
       ])}
-      <p>K-Means đặt tên theo vị trí tương đối của cụm so với các cụm khác trong cùng lần chạy, còn RFM theo ngưỡng cố định, nên cùng một khách có thể ở hai nhóm khác tên.</p></details>`;
+      <p>Tên gợi ý được xác định bằng cách xếp hạng R, F, M trung bình của từng cụm theo phân vị 20/40/60/80 của toàn bộ khách trong cùng lần chạy; RFM thì dùng ngưỡng cố định trong Cấu hình RFM, nên cùng một khách có thể ở hai nhóm khác tên.</p></details>`;
 }
 function clusterDetail(clusterIndexText) {
   const data=state.clusterRun;

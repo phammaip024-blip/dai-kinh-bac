@@ -2360,6 +2360,61 @@ function explainCluster(members,totalMonetary,cluster) {
   return { cluster, size, revenue, revenueShare, avgR, avgF, avgM, industry, region, companySize, productGroup, explanation:sentences.join(' ') };
 }
 
+// Xếp hạng 1-5 theo phân vị 20/40/60/80 của chính lần chạy (allRows, trước khi lọc canSeeCustomer) — không
+// dùng ngưỡng cố định của Cấu hình RFM vì dữ liệu B2B giá trị lớn khiến nhiều cụm cùng vượt ngưỡng cao nhất.
+const clusterTierPercentiles = [20,40,60,80];
+function clusterQuantileThresholds(values,direction) {
+  const sorted = values.map(v => v*direction).sort((a,b) => a-b);
+  return clusterTierPercentiles.map(p => sorted[Math.max(0,Math.ceil(sorted.length*p/100)-1)]);
+}
+function clusterQuantileTier(value,direction,thresholds) {
+  return 1 + thresholds.filter(t => value*direction > t).length;
+}
+function suggestClusterCategory(rTier,fTier,mTier) {
+  if (rTier<=2&&mTier>=3) return 'at_risk';
+  if (rTier>=4&&fTier>=4&&mTier>=4) return 'vip';
+  if (fTier>=3&&rTier>=3) return 'frequent';
+  if (rTier>=4&&fTier<=2) return 'potential';
+  if (fTier<=2&&mTier<=2&&rTier<=3) return 'low_activity';
+  return 'neutral';
+}
+const clusterPrimaryName = { at_risk:'Khách hàng có nguy cơ rời bỏ', vip:'Khách hàng VIP', frequent:'Khách hàng thường xuyên',
+  potential:'Khách hàng tiềm năng / mới', low_activity:'Khách hàng ít giao dịch' };
+const clusterSecondaryFixedName = { at_risk:'Khách hàng có nguy cơ rời bỏ (giá trị thấp)', vip:'Khách hàng giá trị cao', frequent:'Khách hàng mua đều (giá trị vừa)' };
+// Gán tên gợi ý cho từng cụm: tính hạng theo phân vị của toàn bộ khách trong lần chạy, xếp category theo đúng
+// thứ tự quy tắc hiện có, rồi khử trùng tên khi nhiều cụm cùng category (xem clusterSecondaryFixedName).
+function assignClusterSuggestions(clusters,allRows) {
+  const rThresholds = clusterQuantileThresholds(allRows.map(row => row.r).filter(v => v != null),-1);
+  const fThresholds = clusterQuantileThresholds(allRows.map(row => row.f),1);
+  const mThresholds = clusterQuantileThresholds(allRows.map(row => row.m),1);
+  const tiers = new Map();
+  for (const cluster of clusters) {
+    if (cluster.avgR == null || cluster.avgF == null || cluster.avgM == null) { tiers.set(cluster.cluster,null); continue; }
+    const rTier = clusterQuantileTier(cluster.avgR,-1,rThresholds);
+    const fTier = clusterQuantileTier(cluster.avgF,1,fThresholds);
+    const mTier = clusterQuantileTier(cluster.avgM,1,mThresholds);
+    tiers.set(cluster.cluster,{ rTier, fTier, mTier, category:suggestClusterCategory(rTier,fTier,mTier) });
+  }
+  const byCategory = new Map();
+  for (const cluster of clusters) {
+    const category = tiers.get(cluster.cluster)?.category ?? 'neutral';
+    if (!byCategory.has(category)) byCategory.set(category,[]);
+    byCategory.get(category).push(cluster);
+  }
+  for (const [category,members] of byCategory) {
+    const ordered = category === 'vip' || category === 'at_risk' ? [...members].sort((a,b) => b.avgM-a.avgM)
+      : category === 'frequent' ? [...members].sort((a,b) => b.avgF-a.avgF) : members;
+    ordered.forEach((cluster,index) => {
+      const tier = tiers.get(cluster.cluster);
+      const name = category === 'neutral' ? 'Cụm '+cluster.cluster+(index>0?' (nhóm '+(index+1)+')':'')
+        : clusterSecondaryFixedName[category] ? (index===0 ? clusterPrimaryName[category] : clusterSecondaryFixedName[category])
+        : clusterPrimaryName[category]+(index>0?' (nhóm '+(index+1)+')':'');
+      const reason = tier ? 'R hạng '+tier.rTier+'/5, F hạng '+tier.fTier+'/5, M hạng '+tier.mTier+'/5 so với các khách trong lần chạy.'
+        : 'Không có đủ dữ liệu R/F/M trong cụm này để gợi ý tên nghiệp vụ.';
+      cluster.suggestion = { category, name, reason };
+    });
+  }
+}
 async function readClusterRun(db,account,directory,id) {
   requireRole(account,'manager','sales');
   if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
@@ -2375,6 +2430,7 @@ async function readClusterRun(db,account,directory,id) {
     summary.name = label?.name ?? '';
     summary.description = label?.description ?? '';
   }
+  assignClusterSuggestions(clusters,allRows);
   const results = allRows.filter(row => canSeeCustomer(account,directory.customerMap.get(row.code)))
     .map(row => ({ ...row, owner:directory.customerMap.get(row.code)?.owner ?? null, name:directory.customerMap.get(row.code)?.name ?? row.code }));
   return {
