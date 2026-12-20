@@ -2610,14 +2610,23 @@ function clusterResultsPanel() {
       </article>`;
       }).join('')}</div>
     </section>
-    <section class="panel"><div class="panel-head"><div><h2>So sánh với một lần phân cụm khác</h2><p>Xem khách hàng đổi cụm giữa hai lần chạy</p></div></div>
+    <section class="panel"><div class="panel-head"><div><h2>So sánh với một lần phân cụm khác</h2><p>Xem khách hàng đổi nhóm nghiệp vụ giữa hai lần chạy</p></div></div>
       ${inlineFilter('clusterCompare','with','So sánh với',[['','Chọn lần phân cụm'],...state.data.clusterRuns.filter(item=>item.id!==run.id).map(item=>[item.id,dateLabel(item.created)+' · K='+item.k])],screen('clusterCompare').with)}
       ${button('So sánh','cluster-compare')}
-      ${state.clusterCompareResult?`<p class="panel-caption">${nf.format(state.clusterCompareResult.movedCount)} khách hàng đổi cụm.</p>
-        ${state.clusterCompareResult.moved.length?gridTable(['Mã khách hàng','Tên khách hàng','Cụm cũ','Cụm mới'],
-          state.clusterCompareResult.moved.map(item=>[cell(item.code),cell(item.name),cell('Cụm '+item.from),cell('Cụm '+item.to)])):'<p class="empty">Không có khách hàng nào đổi cụm.</p>'}`:''}
+      <p class="panel-caption">Chỉ nên so sánh hai lần chạy cùng thuộc tính và cùng cách tiền xử lý — khác thuộc tính/tiền xử lý thì số khách đổi nhóm không còn ý nghĩa.</p>
+      ${state.clusterCompareResult?clusterCompareView(state.clusterCompareResult):''}
     </section>
     <div class="row-actions">${button('Xuất Excel','cluster-export')}</div>`;
+}
+function clusterCompareView(result) {
+  const warning=(!result.sameAttributes||!result.sameTransform)?
+    `<p class="form-error" role="alert">Hai lần chạy khác ${!result.sameAttributes?'thuộc tính phân cụm':''}${!result.sameAttributes&&!result.sameTransform?' và ':''}${!result.sameTransform?'cách tiền xử lý (log/z-score)':''} — kết quả so sánh có thể không còn ý nghĩa.</p>`:'';
+  const matrixRows=result.groups.map((fromGroup,i)=>[cell(fromGroup),...result.groups.map((toGroup,j)=>numberCell(result.matrix[i][j]))]);
+  return warning+`<p class="panel-caption">${nf.format(result.movedCount)} khách hàng đổi nhóm nghiệp vụ.</p>
+    <section class="panel"><h2>Ma trận chuyển nhóm (hàng = nhóm lần trước, cột = nhóm lần sau)</h2>
+      ${gridTable(['Nhóm',...result.groups],matrixRows)}</section>
+    ${result.moved.length?gridTable(['Mã khách hàng','Tên khách hàng','Nhóm trước','Nhóm sau'],
+      result.moved.map(item=>[cell(item.code),cell(item.name),cell(item.fromGroup),cell(item.toGroup)])):'<p class="empty">Không có khách hàng nào đổi nhóm.</p>'}`;
 }
 function clusterCrossReferencePanel() {
   if (!state.clusterRun || !state.customerRfmLookup) return '';

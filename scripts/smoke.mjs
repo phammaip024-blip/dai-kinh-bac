@@ -794,6 +794,11 @@ assert.ok(clusterEdge.run.silhouette===null || (clusterEdge.run.silhouette>=-1 &
 
 let clusterCompare=await expect(get('/api/clusters/compare?a='+clusterRun.run.id+'&b='+clusterRun2.run.id),200);
 assert.equal(clusterCompare.movedCount,0);
+assert.ok(clusterCompare.sameAttributes&&clusterCompare.sameTransform);
+assert.ok(Array.isArray(clusterCompare.groups)&&clusterCompare.groups.length>0);
+const clusterCompareTotal=clusterCompare.matrix.flat().reduce((sum,v)=>sum+v,0);
+const clusterCompareDiagonal=clusterCompare.groups.reduce((sum,_,i)=>sum+clusterCompare.matrix[i][i],0);
+assert.equal(clusterCompareDiagonal+clusterCompare.movedCount,clusterCompareTotal);
 
 await post('clusters/label',{run_id:clusterRun.run.id,cluster:0,name:'Khách hàng tiềm năng',description:'Ghi chú kiểm thử.'});
 let clusterLabeled=await expect(get('/api/clusters/run?id='+clusterRun.run.id),200);
@@ -803,6 +808,9 @@ assert.equal(clusterLabeled.clusters[0].cluster,0);
 let clusterSizeRun=await post('clusters/run',{...clusterPeriod,rfm:false,companySize:true,industry:true,k:2,seed:7},201);
 const sizeStats=clusterSizeRun.run.preprocessing.categorical.find(item=>item.name==='CompanySize');
 assert.equal(sizeStats.missing,sizeStats.total-2);
+
+let clusterCompareMismatch=await expect(get('/api/clusters/compare?a='+clusterRun.run.id+'&b='+clusterSizeRun.run.id),200);
+assert.equal(clusterCompareMismatch.sameAttributes,false);
 
 let clusterStaff=await post('login',{username:'lan',password:replacement});
 let clusterStaffRead=await expect(get('/api/clusters/run?id='+clusterRun.run.id),200);

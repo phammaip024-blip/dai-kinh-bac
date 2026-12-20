@@ -2420,9 +2420,10 @@ function assignClusterSuggestions(clusters,allRows) {
     });
   }
 }
-async function readClusterRun(db,account,directory,id) {
-  requireRole(account,'manager','sales');
-  if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
+// Dùng chung cho readClusterRun() và compareClusterRuns(): tải cụm, tên đã đặt (cluster_labels) và tên gợi ý
+// (assignClusterSuggestions) của một lần chạy, rồi gộp lại thành "nhóm nghiệp vụ" hiển thị cho từng khách hàng —
+// để so sánh hai lần chạy theo nhóm nghiệp vụ thay vì theo số thứ tự cụm (vốn gán ngẫu nhiên mỗi lần chạy).
+async function clusterGroupAssignments(db,id) {
   const run = await db.prepare('SELECT * FROM cluster_runs WHERE id=?').bind(id).first();
   if (!run) throw new HttpError(404,'Không tìm thấy lần phân cụm.');
   const allRows = await dbRows(db,'SELECT customer AS code,cluster,r,f,m,sector,branch,company_size,product_group,distance FROM cluster_results WHERE run_id=? ORDER BY cluster,m DESC',id);
@@ -2436,6 +2437,14 @@ async function readClusterRun(db,account,directory,id) {
     summary.description = label?.description ?? '';
   }
   assignClusterSuggestions(clusters,allRows);
+  const groupByCluster = new Map(clusters.map(c => [c.cluster, c.name || c.suggestion.name]));
+  const byCode = new Map(allRows.map(row => [row.code, { cluster:row.cluster, group:groupByCluster.get(row.cluster) }]));
+  return { run, allRows, clusters, byCode };
+}
+async function readClusterRun(db,account,directory,id) {
+  requireRole(account,'manager','sales');
+  if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
+  const { run, allRows, clusters } = await clusterGroupAssignments(db,id);
   const results = allRows.filter(row => canSeeCustomer(account,directory.customerMap.get(row.code)))
     .map(row => ({ ...row, owner:directory.customerMap.get(row.code)?.owner ?? null, name:directory.customerMap.get(row.code)?.name ?? row.code }));
   const preprocessing = JSON.parse(run.preprocessing);
@@ -2451,17 +2460,28 @@ async function compareClusterRuns(db,account,directory,idA,idB) {
   requireRole(account,'manager','sales');
   if (!baseView(account).canAnalyze) throw new HttpError(403,'Tài khoản chưa được cấp quyền phân tích.');
   if (!idA || !idB) throw new HttpError(422,'Cần chọn hai lần phân cụm để so sánh.');
-  const [rowsA,rowsB] = await Promise.all([
-    dbRows(db,'SELECT customer AS code,cluster FROM cluster_results WHERE run_id=?',idA),
-    dbRows(db,'SELECT customer AS code,cluster FROM cluster_results WHERE run_id=?',idB)
-  ]);
-  if (!rowsA.length || !rowsB.length) throw new HttpError(404,'Không tìm thấy một trong hai lần phân cụm.');
-  const byCodeB = new Map(rowsB.map(row => [row.code,row.cluster]));
-  const moved = rowsA
-    .filter(row => canSeeCustomer(account,directory.customerMap.get(row.code)))
-    .filter(row => byCodeB.has(row.code) && byCodeB.get(row.code) !== row.cluster)
-    .map(row => ({ code:row.code, name:directory.customerMap.get(row.code)?.name ?? row.code, from:row.cluster, to:byCodeB.get(row.code) }));
-  return { runA:idA, runB:idB, movedCount:moved.length, moved };
+  const [a,b] = await Promise.all([clusterGroupAssignments(db,idA),clusterGroupAssignments(db,idB)]);
+  const attributesA = JSON.parse(a.run.attributes), attributesB = JSON.parse(b.run.attributes);
+  const preprocessingA = JSON.parse(a.run.preprocessing), preprocessingB = JSON.parse(b.run.preprocessing);
+  const transformFallback = { Recency:'none', Frequency:'none', Monetary:'none' };
+  const transformA = preprocessingA.transform ?? transformFallback, transformB = preprocessingB.transform ?? transformFallback;
+  const sameAttributes = JSON.stringify(attributesA) === JSON.stringify(attributesB);
+  const sameTransform = JSON.stringify(transformA) === JSON.stringify(transformB);
+
+  const groups = [...new Set([...a.byCode.values(),...b.byCode.values()].map(item => item.group))].sort((x,y) => x.localeCompare(y,'vi'));
+  const indexOf = new Map(groups.map((group,i) => [group,i]));
+  const matrix = groups.map(() => groups.map(() => 0));
+  const moved = [];
+  for (const [code,infoA] of a.byCode) {
+    const infoB = b.byCode.get(code);
+    if (!infoB) continue;
+    matrix[indexOf.get(infoA.group)][indexOf.get(infoB.group)]++;
+    if (infoA.group !== infoB.group && canSeeCustomer(account,directory.customerMap.get(code))) {
+      moved.push({ code, name:directory.customerMap.get(code)?.name ?? code,
+        fromCluster:infoA.cluster, toCluster:infoB.cluster, fromGroup:infoA.group, toGroup:infoB.group });
+    }
+  }
+  return { runA:idA, runB:idB, movedCount:moved.length, moved, groups, matrix, sameAttributes, sameTransform };
 }
 
 async function saveClusterLabel(db,account,data) {
