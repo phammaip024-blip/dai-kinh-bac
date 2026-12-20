@@ -2068,9 +2068,9 @@ function behaviorBucketLabel(lo,hi,fmt,isLast=false,unit='') {
   if (isLast) return fmt(lo) + suffix + ' trở lên';
   return (lo===0 ? '<' + fmt(hi) : fmt(lo) + '–' + fmt(hi)) + suffix;
 }
-function behaviorCustomerRows(rows) {
+function behaviorCustomerRows(rows,nearDays) {
   const f=state.filters;
-  return purchaseBehaviorCustomerRows(rows,f.end,behaviorGroupOf,{minPurchaseDates:2});
+  return purchaseBehaviorCustomerRows(rows,f.end,behaviorGroupOf,{minPurchaseDates:2,nearDays:nearDays??14});
 }
 function productPairRanking(pairs) {
   if (!pairs.length) return emptyTable('Chưa có đơn hàng nào mua từ hai sản phẩm trở lên.');
@@ -2693,14 +2693,23 @@ function churnRiskSortRank(level) {
   return {high:0,medium:1,low:2,insufficient:3}[level]??4;
 }
 function churnRiskNearDays() { return Number(screen('churnRisk').nearDays??14); }
-function churnRiskRows() {
+function churnRiskScopedRows() {
   const f=screen('churnRisk');
   const owner=isManager()?f.owner:'';
-  const scoped=state.data.rows.filter(row=>(!f.branch||row.branch===f.branch)&&(!owner||state.customers.get(row.customer)?.owner===owner));
+  return state.data.rows.filter(row=>(!f.branch||row.branch===f.branch)&&(!owner||state.customers.get(row.customer)?.owner===owner));
+}
+function churnRiskRows() {
   const nearDays=churnRiskNearDays();
-  return calculateChurnRisk(scoped,state.data.date).map(item=>({...item,
+  return calculateChurnRisk(churnRiskScopedRows(),state.data.date).map(item=>({...item,
     nextDue:nextPurchaseDue(item.last,item.cycle),
     dueStatus:purchaseCycleStatus(item.cycle,item.daysSince,nearDays)}));
+}
+// Danh sách "sắp đến hạn mua lại" chuyển từ trang Hành vi B2B sang đây: dùng lại behaviorCustomerRows()
+// (cùng công thức chu kỳ/ngưỡng ngày với trang Hành vi) nhưng áp phạm vi chi nhánh/phụ trách của trang này.
+function churnRiskDueList() {
+  const rows=behaviorCustomerRows(churnRiskScopedRows(),churnRiskNearDays());
+  return rows.filter(c=>c.status==='near'||c.status==='overdue')
+    .sort((a,b)=>(b.daysSince-b.cycle)-(a.daysSince-a.cycle));
 }
 function riskAdvice(item) {
   if (item.riskLevel==='insufficient') return {action:'Liên hệ tìm hiểu nhu cầu mua hàng.',
@@ -2762,6 +2771,7 @@ function renderChurnRisk() {
   const orderDeclineCount=eligible.filter(r=>r.orderDecline).length;
   const valueDeclineCount=eligible.filter(r=>r.valueDecline).length;
   const caption=nf.format(results.length)+' khách hàng phù hợp bộ lọc';
+  const dueList=churnRiskDueList();
   const priorityPanel=f.showAll?
     tableSection('Khách hàng cần ưu tiên chăm sóc',caption,
       ['Mã khách hàng','Tên khách hàng','Mức rủi ro',['Số ngày chưa mua',true],['Chu kỳ mua điển hình',true],
@@ -2782,6 +2792,7 @@ function renderChurnRisk() {
   return churnRiskFilterBar()+
     metricStrip([
       ['Khách hàng rủi ro cao',nf.format(highRisk.length)],
+      ['Khách sắp/đã đến hạn mua',nf.format(dueList.length)],
       ['Doanh thu lịch sử rủi ro cao (12 tháng đến '+dateLabel(asOf)+')',amt,unit]
     ])+
     `<div class="charts">
@@ -2792,6 +2803,11 @@ function renderChurnRisk() {
         colorBy:id=>byId(riskLevels,'id',id).color,labelFor:id=>byId(riskLevels,'id',id).label,
         legendLabel:'Lọc theo mức rủi ro',clickAction:'risk-level-filter',isActive:id=>f.level===id,richTooltip:true})}
     </div>
+    ${tableSection('Khách sắp đến hạn mua lại (nhắc chăm sóc chủ động)',
+      'Ngưỡng '+churnRiskNearDays()+' ngày trước chu kỳ ước tính · khác với danh sách rủi ro ở trên (xếp theo tỷ lệ chậm chu kỳ)',
+      ['Khách hàng','Chu kỳ TB (ngày)','Số ngày từ lần mua gần nhất','Ngày mua tiếp theo','Trạng thái'],
+      dueList.map(c=>[td(linkButton(customerName(c.code),'customer-detail',c.code)),numberCell(c.cycle),numberCell(c.daysSince),
+        cell(dateLabel(c.nextDue)),td(statusBadge(behaviorStatusLabels[c.status],behaviorStatusTone[c.status]))]))}
     <section class="panel"><div class="panel-head"><div><h2>Tín hiệu cần theo dõi</h2>
       <p>Số đơn hoặc giá trị mua giảm trong 180 ngày gần nhất so với 180 ngày trước đó · chỉ mang tính tham khảo, không dùng để xếp mức</p></div></div>
       ${eligible.length?paintRanking([{key:'orderDecline',count:orderDeclineCount},{key:'valueDecline',count:valueDeclineCount}],
@@ -2801,6 +2817,19 @@ function renderChurnRisk() {
       <p>Chu kỳ mua điển hình là trung vị khoảng cách giữa các ngày mua hợp lệ khác nhau. Số ngày chưa mua tính từ lần mua hợp lệ gần nhất đến ngày đánh giá. Khách có dưới 3 ngày mua khác nhau được đánh dấu "Chưa đủ dữ liệu".</p>
       <p>Mức rủi ro xếp theo tỷ lệ số ngày chưa mua / chu kỳ: dưới 1,3 lần là Thấp, từ 1,3 đến dưới 2 lần là Trung bình, từ 2 lần trở lên là Cao.</p>
       <p>Doanh thu lịch sử của nhóm rủi ro cao là tổng giá trị giao dịch hợp lệ trong 12 tháng kết thúc vào ngày đánh giá, chỉ tính khách đang ở mức rủi ro cao.</p>
+      <p>Khách sắp đến hạn mua lại là khách có số ngày chưa mua vượt quá chu kỳ ước tính (đã đến hạn), hoặc còn cách chu kỳ ước tính không quá ngưỡng đã chọn ở trên (sắp đến hạn) — dùng chu kỳ trung vị tính theo tối thiểu 2 ngày mua khác nhau, lỏng hơn danh sách rủi ro (yêu cầu tối thiểu 3 ngày mua) nên có thể phủ thêm một số khách mới giao dịch.</p>
+      <h3>So sánh các cách nhận diện khách hàng rời bỏ trong hệ thống</h3>
+      ${gridTable(['Cách nhận diện','Cơ sở tính','Trang','Dùng khi nào'],[
+        [cell('Mức rủi ro theo chu kỳ (trang này)'),cell('So số ngày chưa mua với chu kỳ mua riêng của từng khách'),
+          cell('Phân tích khách hàng thông minh'),cell('Chăm sóc hằng ngày, theo từng khách cụ thể')],
+        [cell('Khách sắp đến hạn mua (trang này)'),cell('Ước tính ngày mua tiếp theo từ chu kỳ trung bình'),
+          cell('Phân tích khách hàng thông minh'),cell('Nhắc trước khi khách trễ hạn, chủ động trước khi rơi vào rủi ro')],
+        [cell('Nhóm "Có nguy cơ"/"Đã rời bỏ" của RFM'),cell('Ngưỡng số ngày cố định trong Cấu hình RFM (riskDays, lostDays), áp dụng chung cho mọi khách'),
+          cell('Phân khúc RFM'),cell('Báo cáo/theo dõi theo một ngưỡng chung, dễ giải trình cho toàn bộ khách hàng')],
+        [cell('Cụm "Nguy cơ rời bỏ" của K-Means'),cell('Nhóm khách có R cao, F và M thấp so với các cụm khác trong cùng lần chạy'),
+          cell('Phân khúc khách hàng'),cell('Mô tả, so sánh đặc điểm giữa các nhóm khách hàng cho báo cáo chiến lược, không nhằm cảnh báo theo thời gian thực')]
+      ])}
+      <p>Một khách có thể ở mức khác nhau giữa các cách vì mỗi cách dùng dữ liệu và ngưỡng khác nhau: chu kỳ riêng từng khách so với ngưỡng ngày cố định, hoặc so sánh tương đối giữa các cụm so với so sánh tuyệt đối theo từng khách. Nên ưu tiên hai cách ở trang này cho việc chăm sóc hằng ngày theo từng khách; dùng RFM khi cần một ngưỡng chung dễ áp dụng cho báo cáo; dùng K-Means khi cần mô tả, so sánh đặc điểm giữa các nhóm khách hàng.</p>
       <p><strong>Lộ trình nâng cấp bằng Machine Learning (khi có đủ dữ liệu lịch sử):</strong> nhãn dự báo là khách không phát sinh đơn hợp lệ trong 90 ngày sau mốc đánh giá; chỉ gán nhãn cho các mốc có đủ 90 ngày theo dõi sau đó. Bắt đầu với Logistic Regression, chia tập huấn luyện/xác thực/kiểm thử theo thời gian với khoảng cách đủ để cửa sổ gán nhãn không chồng giai đoạn đánh giá kế tiếp, so sánh với quy tắc hiện tại bằng PR-AUC và độ chính xác danh sách ưu tiên trước khi chọn hiển thị mặc định, và chỉ hiển thị xác suất sau khi đã kiểm tra hiệu chỉnh. Khi dùng mô hình, trang sẽ hiển thị phiên bản, ngày đánh giá, khoảng dự báo, biểu đồ đặc trưng quan trọng và giải thích tăng/giảm điểm cho từng khách. Mục này chưa triển khai trên bản demo.</p>
     </details>`;
 }
