@@ -255,7 +255,7 @@ tbody tr:hover { background: var(--field); }
 .risk-card:hover, .risk-card:focus-visible { border-color: var(--brand-chart-fill); background: var(--brand-wash); }
 .risk-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
 .risk-card-head strong { font-size: .92rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.risk-card-stats { display: flex; gap: 14px; font-size: .78rem; color: var(--muted); }
+.risk-card-stats { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .78rem; color: var(--muted); }
 .risk-card-stats dt { font-weight: 650; }
 .risk-card-stats dd { font-weight: 800; color: var(--ink); margin: 0; }
 .risk-card-ratio { font-size: .79rem; color: var(--brand-strong); font-weight: 700; margin: 0; }

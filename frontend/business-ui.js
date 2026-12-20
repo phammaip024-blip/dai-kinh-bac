@@ -2081,10 +2081,9 @@ function behaviorBucketLabel(lo,hi,fmt,isLast=false,unit='') {
   if (isLast) return fmt(lo) + suffix + ' trở lên';
   return (lo===0 ? '<' + fmt(hi) : fmt(lo) + '–' + fmt(hi)) + suffix;
 }
-function behaviorNearDays() { return Number(screen('behavior').nearDays??14); }
 function behaviorCustomerRows(rows) {
   const f=state.filters;
-  return purchaseBehaviorCustomerRows(rows,f.end,behaviorGroupOf,{minPurchaseDates:2,nearDays:behaviorNearDays()});
+  return purchaseBehaviorCustomerRows(rows,f.end,behaviorGroupOf,{minPurchaseDates:2});
 }
 function productPairRanking(pairs) {
   if (!pairs.length) return emptyTable('Chưa có đơn hàng nào mua từ hai sản phẩm trở lên.');
@@ -2094,16 +2093,12 @@ function productPairRanking(pairs) {
 }
 function behaviorTableHeaders() {
   return ['Mã khách hàng','Khách hàng','Lĩnh vực',['Số đơn',true],['Tổng giá trị mua',true],['Giá trị TB/đơn',true],'Lần mua gần nhất',
-    ['Chu kỳ mua TB',true],['Số ngày từ lần mua gần nhất',true],'Nhóm SP thường mua','Ngày mua tiếp theo (ước tính)','Trạng thái chu kỳ','Nhân viên phụ trách'];
+    ['Chu kỳ mua TB',true],['Số ngày từ lần mua gần nhất',true],'Nhóm SP thường mua','Nhân viên phụ trách'];
 }
 function behaviorSortRows(customerRows) {
   const tf=screen('behavior');
   return customerRows.filter(c=>textMatch(tf.term,c.code,customerName(c.code))).sort((a,b)=>{
     if (tf.sort==='revenue') return b.revenue-a.revenue;
-    if (tf.sort==='due') {
-      const da=a.cycle==null?-Infinity:a.daysSince-a.cycle, db=b.cycle==null?-Infinity:b.daysSince-b.cycle;
-      return db-da;
-    }
     return b.orders-a.orders||b.revenue-a.revenue;
   });
 }
@@ -2111,7 +2106,7 @@ function behaviorTableData() {
   const customerRows=behaviorSortRows(behaviorCustomerRows(analysisRows()));
   return [behaviorTableHeaders().map(h=>Array.isArray(h)?h[0]:h),
     ...customerRows.map(c=>[c.code,customerName(c.code),state.customers.get(c.code)?.sector??'',c.orders,c.revenue,Math.round(c.aov),
-      c.last,c.cycle??'',c.daysSince,c.mainGroup??'',c.nextDue??'',behaviorStatusLabels[c.status],ownerLabel(state.customers.get(c.code))])];
+      c.last,c.cycle??'',c.daysSince,c.mainGroup??'',ownerLabel(state.customers.get(c.code))])];
 }
 // Ba tiêu chí B2B dùng cho biểu đồ "Tỷ lệ mua lặp lại theo đặc điểm B2B" (mục 4.4). Khách thiếu thuộc tính
 // được gộp vào nhóm "Chưa xác định", không loại bỏ khỏi biểu đồ.
@@ -2282,11 +2277,9 @@ function renderBehavior() {
       sorted.map(c=>[cell(c.code),td(linkButton(customerName(c.code),'customer-detail',c.code)),cell(state.customers.get(c.code)?.sector),
         numberCell(c.orders),moneyCell(c.revenue),moneyCell(c.aov),cell(dateLabel(c.last)),
         td(c.cycle==null?'—':nf.format(c.cycle)+' ngày','num'),numberCell(c.daysSince),cell(c.mainGroup||'—'),
-        cell(c.nextDue?dateLabel(c.nextDue):'—'),td(statusBadge(behaviorStatusLabels[c.status],behaviorStatusTone[c.status])),
         cell(ownerLabel(state.customers.get(c.code)))]),
       inlineSearch('behavior',tf.term??'','Tìm mã hoặc tên khách hàng')+
-      inlineFilter('behavior','sort','Sắp xếp theo',[['','Số đơn'],['revenue','Giá trị mua'],['due','Mức độ đến hạn']],tf.sort)+
-      inlineFilter('behavior','nearDays','Ngưỡng sắp đến hạn',[['7','7 ngày'],['14','14 ngày'],['30','30 ngày']],behaviorNearDays()),
+      inlineFilter('behavior','sort','Sắp xếp theo',[['','Số đơn'],['revenue','Giá trị mua']],tf.sort),
       'behavior',12,button('Xuất Excel','behavior-export'));
 }
 
@@ -2712,11 +2705,15 @@ function riskLevelTone(id) {
 function churnRiskSortRank(level) {
   return {high:0,medium:1,low:2,insufficient:3}[level]??4;
 }
+function churnRiskNearDays() { return Number(screen('churnRisk').nearDays??14); }
 function churnRiskRows() {
   const f=screen('churnRisk');
   const owner=isManager()?f.owner:'';
   const scoped=state.data.rows.filter(row=>(!f.branch||row.branch===f.branch)&&(!owner||state.customers.get(row.customer)?.owner===owner));
-  return calculateChurnRisk(scoped,state.data.date);
+  const nearDays=churnRiskNearDays();
+  return calculateChurnRisk(scoped,state.data.date).map(item=>({...item,
+    nextDue:nextPurchaseDue(item.last,item.cycle),
+    dueStatus:purchaseCycleStatus(item.cycle,item.daysSince,nearDays)}));
 }
 function riskAdvice(item) {
   if (item.riskLevel==='insufficient') return {action:'Liên hệ tìm hiểu nhu cầu mua hàng.',
@@ -2744,6 +2741,7 @@ function riskPriorityCard(item) {
     <dl class="risk-card-stats">
       <div><dt>Chưa mua</dt><dd>${nf.format(item.daysSince)} ngày</dd></div>
       <div><dt>Chu kỳ</dt><dd>${item.cycle?nf.format(item.cycle)+' ngày':'—'}</dd></div>
+      <div><dt>Mua tiếp theo (ước tính)</dt><dd>${item.nextDue?dateLabel(item.nextDue):'—'}</dd></div>
     </dl>
     <p class="risk-card-ratio">${html(ratioLine)}</p>
     <p class="risk-card-advice">${html(advice.action)}</p>
@@ -2758,6 +2756,7 @@ function churnRiskFilterBar() {
     <span class="badge">Cảnh báo theo quy tắc</span>
     ${inlineFilter('churnRisk','branch','Chi nhánh',[['','Tất cả chi nhánh'],...state.data.branches.map(b=>[b.code,b.name])],f.branch)}
     ${isManager()?inlineFilter('churnRisk','owner','Phụ trách',[['','Tất cả'],...state.data.salespeople.map(p=>[p.username,p.name])],f.owner):''}
+    ${inlineFilter('churnRisk','nearDays','Ngưỡng sắp đến hạn',[['7','7 ngày'],['14','14 ngày'],['30','30 ngày']],churnRiskNearDays())}
     ${inlineSearch('churnRisk',f.term,'Tìm mã hoặc tên khách hàng')}
   </section>`;
 }
@@ -2778,12 +2777,14 @@ function renderChurnRisk() {
   const caption=nf.format(results.length)+' khách hàng phù hợp bộ lọc';
   const priorityPanel=f.showAll?
     tableSection('Khách hàng cần ưu tiên chăm sóc',caption,
-      ['Mã khách hàng','Tên khách hàng','Mức rủi ro',['Số ngày chưa mua',true],['Chu kỳ mua điển hình',true],'Phụ trách'],
+      ['Mã khách hàng','Tên khách hàng','Mức rủi ro',['Số ngày chưa mua',true],['Chu kỳ mua điển hình',true],
+        'Ngày mua tiếp theo (ước tính)','Trạng thái chu kỳ','Phụ trách'],
       sorted.map(item=>{
         const level=byId(riskLevels,'id',item.riskLevel);
         return [cell(item.code),td(linkButton(customerName(item.code),'risk-detail',item.code)),
           td(`<i class="segment-dot" style="background:${level.color}"></i>${statusBadge(level.label,riskLevelTone(level.id))}`),
           numberCell(item.daysSince),td(item.cycle?nf.format(item.cycle)+' ngày':'Chưa đủ dữ liệu'),
+          cell(item.nextDue?dateLabel(item.nextDue):'—'),td(statusBadge(behaviorStatusLabels[item.dueStatus],behaviorStatusTone[item.dueStatus])),
           cell(ownerLabel(state.customers.get(item.code)))];
       }),'','churnRisk',12,riskLevelTabs(f.level)+button('Thu gọn danh sách','risk-toggle-all')):
     `<section class="panel risk-priority"><div class="panel-head"><div><h2>Khách hàng cần ưu tiên chăm sóc</h2><p>${html(caption)}</p></div>
@@ -2835,6 +2836,7 @@ function riskDetail(code) {
     `<section class="dialog-subsection"><h3>Căn cứ đánh giá</h3>
       ${detailFields([['Mua gần nhất',dateLabel(item.last)],['Số ngày chưa mua',nf.format(item.daysSince)+' ngày'],
         ['Chu kỳ mua điển hình',item.cycle?nf.format(item.cycle)+' ngày (trung vị trên '+item.purchaseDates+' ngày mua khác nhau)':'Chưa đủ dữ liệu (chỉ '+item.purchaseDates+' ngày mua khác nhau, cần tối thiểu 3)'],
+        ['Ngày mua tiếp theo (ước tính)',item.nextDue?dateLabel(item.nextDue):'—'],
         ['Tỷ lệ chậm chu kỳ',item.ratio?one.format(item.ratio)+' lần':'—'],
         ['Mức rủi ro',level.label+' (ngưỡng: dưới 1,3 lần Thấp · 1,3 đến dưới 2 lần Trung bình · từ 2 lần Cao)']])}</section>`+
     `<section class="dialog-subsection"><h3>Đề xuất chăm sóc</h3><p>${html(advice.action)}</p><p class="panel-caption">${html(advice.reason)}</p>

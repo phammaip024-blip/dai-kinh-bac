@@ -101,6 +101,15 @@ function calculateChurnRisk(items, asOf, config = churnRiskDefaults) {
   return result.sort((a,b) => a.code.localeCompare(b.code));
 }
 
+// Shared next-due estimate and day-based due status, reused by both the churn-risk tiering (ratio-based)
+// and the purchase-behavior table (day-threshold-based) so both pages read from one definition.
+function nextPurchaseDue(last, cycle) {
+  return cycle == null ? null : analyticsDate(analyticsDay(last) + cycle * dayInMs);
+}
+function purchaseCycleStatus(cycle, daysSince, nearDays) {
+  return cycle == null ? 'insufficient' : daysSince > cycle ? 'overdue' : cycle - daysSince <= nearDays ? 'near' : 'on_track';
+}
+
 // Groups valid sales lines by order code. groupOf(sku) optionally resolves a product-group label per line.
 export function orderAggregates(rows, groupOf = () => undefined) {
   const map = new Map();
@@ -162,10 +171,8 @@ export function purchaseBehaviorCustomerRows(rows, asOf, groupOf = () => undefin
     const aov = ordersCount ? revenue / ordersCount : 0;
     const groups = groupStats.get(item.code) ?? new Map();
     const mainGroup = [...groups].sort((a,b) => b[1].revenue - a[1].revenue)[0]?.[0] ?? null;
-    const nextDue = item.cycle != null ? analyticsDate(analyticsDay(item.last) + item.cycle * dayInMs) : null;
-    const status = item.cycle == null ? 'insufficient' :
-      item.daysSince > item.cycle ? 'overdue' :
-      item.cycle - item.daysSince <= config.nearDays ? 'near' : 'on_track';
+    const nextDue = nextPurchaseDue(item.last, item.cycle);
+    const status = purchaseCycleStatus(item.cycle, item.daysSince, config.nearDays);
     return { code:item.code, orders:ordersCount, revenue, aov, last:item.last, daysSince:item.daysSince,
       cycle:item.cycle, nextDue, status, groupsCount:groups.size, mainGroup };
   });
