@@ -189,7 +189,19 @@ async function save(path,payload,message) {
     installData(next,false);
     render();
   }
-  notify(message);
+  notify(typeof message==='function'?message(next):message);
+}
+// Thông báo cho biết đơn vừa lưu đã được tính vào Tổng quan kinh doanh hay chưa.
+function dashboardNotice(status,saleDate) {
+  if (!['confirmed','completed'].includes(status)) {
+    return ' Đơn đang ở trạng thái "'+(uiOrderStatuses[status]??status)+'" nên chưa được tính vào doanh số trên Tổng quan. '+
+      'Chuyển đơn sang "Đã xác nhận" (Nháp → Chờ xác nhận → Đã xác nhận) để tính.';
+  }
+  const f=state.filters;
+  if (f&&saleDate&&(saleDate<f.start||saleDate>f.end)) {
+    return ' Ngày đặt '+dateLabel(saleDate)+' nằm ngoài khoảng thời gian đang lọc trên Tổng quan, hãy đổi bộ lọc để thấy đơn này.';
+  }
+  return ' Doanh số trên Tổng quan đã được cập nhật.';
 }
 function applyAuthView(next) {
   state.upload={};
@@ -671,7 +683,7 @@ function salesOrderEditor(code) {
     form=>{
       const data=formObject(form);
       const lines=[...form.querySelectorAll('.order-line')].map(row=>Object.fromEntries([...row.querySelectorAll('[name]')].map(field=>[field.name,field.value])));
-      return save('/api/sales-orders/save',{...data,lines,code:item?.code??'',revision:item?.revision??'',create:!item},item?'Đã lưu đơn hàng.':'Đã tạo đơn hàng.');
+      return save('/api/sales-orders/save',{...data,lines,code:item?.code??'',revision:item?.revision??'',create:!item},()=>(item?'Đã lưu đơn hàng.':'Đã tạo đơn hàng.')+dashboardNotice(data.status,data.saleDate));
     },'Lưu đơn hàng',true);
 }
 function updateSalesOrderTotal(form) {
@@ -690,7 +702,10 @@ function salesOrderStatusDialog(code) {
   if (!options.length) return;
   openDialog('Cập nhật trạng thái đơn hàng',code,
     `<div class="form-grid">${formField('status','Trạng thái mới',options[0],{list:options.map(s=>[s,uiOrderStatuses[s]]),required:true,wide:true})}</div>`,
-    form=>save('/api/sales-orders/status',{code,revision:item.revision,status:formValue(form,'status')},'Đã cập nhật trạng thái đơn hàng.'),'Lưu trạng thái');
+    form=>{
+      const status=formValue(form,'status');
+      return save('/api/sales-orders/status',{code,revision:item.revision,status},()=>'Đã cập nhật trạng thái đơn hàng.'+dashboardNotice(status,item.date));
+    },'Lưu trạng thái');
 }
 function salesOrderCancelDialog(code) {
   const item=byId(state.data.salesOrders,'code',code);
