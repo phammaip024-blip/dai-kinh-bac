@@ -1911,28 +1911,18 @@ function firstPurchaseMap() {
   }
   return map;
 }
-function purchaseFrequencyHistogram(rows) {
-  const ordersByCustomer = new Map();
-  for (const row of rows) {
-    if (!ordersByCustomer.has(row.customer)) ordersByCustomer.set(row.customer, new Set());
-    ordersByCustomer.get(row.customer).add(row.order);
-  }
-  const buckets = [1,2,3,4,5,6].map(n => ({ label: n < 6 ? String(n) : '6+', count: 0 }));
-  for (const orders of ordersByCustomer.values()) buckets[Math.min(orders.size,6)-1].count++;
-  return buckets;
-}
 const overviewSegmentCategoryMeta = [
   ['vip','Khách hàng VIP','users'],
   ['frequent','Khách hàng thường xuyên','repeat'],
   ['at_risk','Khách hàng có nguy cơ rời bỏ','shield'],
   ['low_activity','Khách hàng ít giao dịch','grid']
 ];
-function segmentKpiCard(title,symbol,amount,caption,action,key='') {
-  return `<button type="button" class="kpi kpi-clickable" data-business="${html(action)}" data-key="${html(key)}">
-    <div class="kpi-top"><span class="kpi-icon">${icon(symbol)}</span>${html(title)}</div>
+function segmentKpiCard(title,symbol,amount,caption,action,key='',extraLink='') {
+  const body=`<div class="kpi-top"><span class="kpi-icon">${icon(symbol)}</span>${html(title)}</div>
     <p class="kpi-amount">${html(amount)}</p>
-    <div class="kpi-delta"><span>${html(caption)}</span></div>
-  </button>`;
+    <div class="kpi-delta"><span>${html(caption)}</span></div>`;
+  if (!extraLink) return `<button type="button" class="kpi kpi-clickable" data-business="${html(action)}" data-key="${html(key)}">${body}</button>`;
+  return `<div class="kpi"><button type="button" class="kpi-clickable" data-business="${html(action)}" data-key="${html(key)}">${body}</button>${extraLink}</div>`;
 }
 // Gộp các cụm K-Means (lần chạy đã lưu gần nhất) theo category gợi ý từ suggestClusterLabel — mỗi khách
 // thuộc đúng 1 cụm nên không trùng lặp đếm giữa VIP/Thường xuyên/Nguy cơ rời bỏ/Ít giao dịch.
@@ -1966,7 +1956,8 @@ function customerSegmentationPanel() {
     const bucket = buckets.get(id);
     const caption = bucket.clusterIds.length > 1 ? 'Gộp từ '+bucket.clusterIds.length+' cụm · Bấm để xem danh sách' :
       bucket.clusterIds.length === 1 ? 'Bấm để xem danh sách' : 'Không có cụm phù hợp trong lần chạy này';
-    return segmentKpiCard(label,symbol,nf.format(bucket.count),caption,'overview-segment-detail',id);
+    const extraLink = id==='at_risk' ? '<a class="kpi-link" href="#churnRisk" data-nav="churnRisk">Theo cụm K-Means · Xem mức rủi ro theo chu kỳ mua tại Phân tích khách hàng thông minh →</a>' : '';
+    return segmentKpiCard(label,symbol,nf.format(bucket.count),caption,'overview-segment-detail',id,extraLink);
   }).join('');
   return `<section class="panel"><div class="panel-head"><div><h2>Phân khúc khách hàng (theo kết quả đã lưu)</h2>
       <p>Theo lần phân khúc lúc ${html(fullTimestamp(run.created))} · Kỳ phân tích ${dateLabel(run.start_date)} – ${dateLabel(run.end_date)} · Ngày đánh giá ${dateLabel(run.as_of)}
@@ -2017,7 +2008,7 @@ function repeatRateCard(current, previous, interval) {
   const signed = delta === null ? '—' : (delta > 0 ? '+' : delta < 0 ? '−' : '') + one.format(Math.abs(delta)) + ' đpt';
   const range = interval ? 'Kỳ trước: ' + dateLabel(interval[0]) + ' – ' + dateLabel(interval[1]) : '';
   return `<article class="kpi">
-    <div class="kpi-top"><span class="kpi-icon">${icon('repeat')}</span>Tỷ lệ mua lại</div>
+    <div class="kpi-top"><span class="kpi-icon">${icon('repeat')}</span>Tỷ lệ mua lặp lại</div>
     <p class="kpi-amount" title="${html(repeatRateFormula)}">${hasData ? percent(current.rate) : '—'}</p>
     <div class="kpi-delta"><span>${hasData ? nf.format(current.repeat) + '/' + nf.format(current.total) + ' khách mua lặp lại' : 'Chưa có khách hàng giao dịch trong kỳ'}</span></div>
     ${hasData ? `<div class="kpi-delta" title="${html(range)}"><span class="delta ${tone}">${signed}</span><span>${delta === null ? 'Chưa đủ dữ liệu so sánh' : 'so với kỳ trước'}</span></div>` : ''}
@@ -2043,7 +2034,6 @@ function renderCustomerAnalytics() {
 
   const byCustomer = aggregateBy(validRows, row => row.customer);
   const top10 = [...byCustomer].sort((a,b)=>b.revenue-a.revenue).slice(0,10);
-  const histogram = purchaseFrequencyHistogram(validRows);
   const newCustomers = overviewNewCustomers(byCustomer, firstPurchase, f);
   const repeatStats = repeatStatsFromCustomers(byCustomer);
   const repeatInterval = previousDates(f);
@@ -2064,11 +2054,8 @@ function renderCustomerAnalytics() {
       emptyMessage:'Chưa có khách hàng giao dịch trong kỳ.',centerLabel:'Khách hàng',filterKey:'sector',colorBy:sectorColor,legendLabel:'Lọc theo lĩnh vực',richTooltip:true})}
       <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo lĩnh vực khách hàng</h2><p>Sắp xếp giảm dần</p></div></div>
       ${paintRanking(sectorRevenueItems,key=>key,'revenue','','đơn',item=>sectorColor(item.key))}</section></div>` +
-    `<div class="pair-grid">
-      <section class="panel"><div class="panel-head"><div><h2>Top 10 khách hàng theo doanh thu</h2><p>Bấm tên để xem hồ sơ</p></div></div>
-      ${paintRanking(top10,customerName,'revenue','customer-detail')}</section>
-      ${histogramChart(histogram,{title:'Phân bố tần suất mua hàng',caption:'Số đơn hợp lệ mỗi khách hàng trong kỳ',interactive:true})}
-    </div>`;
+    `<section class="panel"><div class="panel-head"><div><h2>Top 10 khách hàng theo doanh thu</h2><p>Bấm tên để xem hồ sơ</p></div></div>
+      ${paintRanking(top10,customerName,'revenue','customer-detail')}</section>`;
 }
 
 const behaviorStatusLabels={insufficient:'Chưa đủ dữ liệu',overdue:'Đã đến hạn mua',near:'Sắp đến hạn',on_track:'Trong chu kỳ'};
