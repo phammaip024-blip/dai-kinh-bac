@@ -2241,11 +2241,15 @@ async function buildClusterDataset(db,account,directory,period,attrs,config) {
   }
   if (!included.length) throw new HttpError(422,'Không có khách hàng nào đủ dữ liệu để phân cụm với lựa chọn hiện tại.');
 
+  // Frequency và Monetary lệch mạnh ở dữ liệu B2B (vài khách mua gấp hàng chục, hàng trăm lần số đông còn lại),
+  // nên lấy log(1+x) trước khi chuẩn hóa z-score để K-Means không bị vài khách cực lớn chi phối khoảng cách.
+  // Recency không lấy log vì đã là số ngày, không lệch theo kiểu nhân như F/M.
+  const clusterTransform = { Recency:'none', Frequency:'log1p', Monetary:'log1p' };
   const parts = [];
   if (attrs.rfm) {
     parts.push({ name:'Recency', values:included.map(c => rfmByCode.get(c.code).r), block:numericBlock(included.map(c => rfmByCode.get(c.code).r)) });
-    parts.push({ name:'Frequency', values:included.map(c => rfmByCode.get(c.code).f), block:numericBlock(included.map(c => rfmByCode.get(c.code).f)) });
-    parts.push({ name:'Monetary', values:included.map(c => rfmByCode.get(c.code).m), block:numericBlock(included.map(c => rfmByCode.get(c.code).m)) });
+    parts.push({ name:'Frequency', values:included.map(c => rfmByCode.get(c.code).f), block:numericBlock(included.map(c => Math.log1p(rfmByCode.get(c.code).f))) });
+    parts.push({ name:'Monetary', values:included.map(c => rfmByCode.get(c.code).m), block:numericBlock(included.map(c => Math.log1p(rfmByCode.get(c.code).m))) });
   }
   if (attrs.industry) {
     const values = included.map(c => c.sector);
@@ -2272,7 +2276,8 @@ async function buildClusterDataset(db,account,directory,period,attrs,config) {
       name:p.name, categories:p.block.categories, scale:p.block.scale,
       missing:p.values.filter(v => v === null || v === undefined || v === '').length, total:p.values.length
     })),
-    sourceCounts: { real: included.filter(c => !c.demo_batch).length, demo: included.filter(c => !!c.demo_batch).length }
+    sourceCounts: { real: included.filter(c => !c.demo_batch).length, demo: included.filter(c => !!c.demo_batch).length },
+    transform: clusterTransform
   };
   return { points, included, featureLabels, preprocessing, excludedCount, includedCount:included.length, rfmByCode, dominantGroupName };
 }
@@ -2407,7 +2412,7 @@ function assignClusterSuggestions(clusters,allRows) {
     ordered.forEach((cluster,index) => {
       const tier = tiers.get(cluster.cluster);
       const name = category === 'neutral' ? 'Cụm '+cluster.cluster+(index>0?' (nhóm '+(index+1)+')':'')
-        : clusterSecondaryFixedName[category] ? (index===0 ? clusterPrimaryName[category] : clusterSecondaryFixedName[category])
+        : clusterSecondaryFixedName[category] ? (index===0 ? clusterPrimaryName[category] : clusterSecondaryFixedName[category]+(index>1?' (nhóm '+(index+1)+')':''))
         : clusterPrimaryName[category]+(index>0?' (nhóm '+(index+1)+')':'');
       const reason = tier ? 'R hạng '+tier.rTier+'/5, F hạng '+tier.fTier+'/5, M hạng '+tier.mTier+'/5 so với các khách trong lần chạy.'
         : 'Không có đủ dữ liệu R/F/M trong cụm này để gợi ý tên nghiệp vụ.';
@@ -2433,8 +2438,11 @@ async function readClusterRun(db,account,directory,id) {
   assignClusterSuggestions(clusters,allRows);
   const results = allRows.filter(row => canSeeCustomer(account,directory.customerMap.get(row.code)))
     .map(row => ({ ...row, owner:directory.customerMap.get(row.code)?.owner ?? null, name:directory.customerMap.get(row.code)?.name ?? row.code }));
+  const preprocessing = JSON.parse(run.preprocessing);
+  // Lần chạy cũ (trước khi thêm log1p) không có trường transform — coi như chưa lấy log.
+  preprocessing.transform = preprocessing.transform ?? { Recency:'none', Frequency:'none', Monetary:'none' };
   return {
-    run:{ ...run, attributes:JSON.parse(run.attributes), preprocessing:JSON.parse(run.preprocessing), excluded_reasons:JSON.parse(run.excluded_reasons) },
+    run:{ ...run, attributes:JSON.parse(run.attributes), preprocessing, excluded_reasons:JSON.parse(run.excluded_reasons) },
     clusters, results
   };
 }

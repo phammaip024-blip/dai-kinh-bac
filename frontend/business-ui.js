@@ -2400,6 +2400,10 @@ function clusterInputsCaption(run) {
   const labels=Object.keys(clusterAttrLabels).filter(key=>run.attributes?.[key]).map(key=>clusterAttrLabels[key]);
   return labels.length?'Đầu vào phân cụm: '+labels.join(', ')+'.':'';
 }
+function clusterTransformLabel(run) {
+  const logged=run.preprocessing?.transform?.Frequency==='log1p'||run.preprocessing?.transform?.Monetary==='log1p';
+  return logged?'Tiền xử lý: log(1+x) cho F và M, sau đó chuẩn hóa z-score.':'Tiền xử lý: chuẩn hóa z-score (không lấy log).';
+}
 function clusterPeriodUi() {
   return {start:state.clusterStart,end:state.clusterEnd,asOf:state.clusterAsOf,branch:state.clusterBranch};
 }
@@ -2504,6 +2508,7 @@ function clusterTools() {
     <div class="table-tools">${Object.keys(clusterAttrLabels).map(toggle).join('')}
       ${inlineFilter('cluster','demoMode','Nguồn dữ liệu',[['real','Chỉ dữ liệu thực tế'],['demo','Chỉ dữ liệu demo'],['all','Kết hợp thực tế và demo']],state.clusterAttrs.demoMode)}
     </div>
+    <p class="panel-caption">Khuyến nghị: chỉ dùng RFM để phân cụm, dùng thuộc tính B2B để mô tả cụm. Bật thêm thuộc tính B2B chỉ khi muốn thử nghiệm.</p>
     ${state.clusterError?`<p class="form-error run-error" role="alert">${html(state.clusterError)}</p>`:''}
   </section>`;
 }
@@ -2552,7 +2557,7 @@ function clusterMetricsPanel() {
     ['Inertia',one.format(run.inertia)],
     ['Silhouette',run.silhouette==null?'Không tính được':one.format(run.silhouette)],
     ['Số vòng lặp',nf.format(run.iterations)+(run.converged?' (đã hội tụ)':' (chạm giới hạn)')]
-  ]);
+  ])+`<p class="panel-caption">${html(clusterTransformLabel(run))}</p>`;
 }
 function clusterAxisOptions() {
   return [['r','Recency (ngày)',v=>v.r??0,v=>nf.format(v)+' ngày'],['f','Frequency (đơn)',v=>v.f,v=>nf.format(v)+' đơn'],
@@ -2631,6 +2636,8 @@ function renderClusters() {
     `<details class="panel method"><summary>Cách đọc kết quả phân cụm K-Means</summary>
       <p>K-Means là thuật toán gom nhóm khách hàng có đặc điểm gần nhau (RFM và/hoặc thuộc tính B2B đã chọn) thành K cụm, dựa trên khoảng cách thật giữa các khách hàng sau khi đã chuẩn hóa dữ liệu — không phải quy tắc cố định như RFM.</p>
       <p>Mỗi lần chạy là một phiên độc lập, lưu đầy đủ tham số (K, thuộc tính, cách chuẩn hóa, seed) để có thể xem lại hoặc so sánh. Đổi tên cụm chỉ thay đổi tên hiển thị, không thay đổi kết quả thuật toán.</p>
+      <p>Vì sao lấy log(1+x) cho Frequency và Monetary: dữ liệu bán B2B lệch mạnh — vài khách mua hàng tỷ đồng trong khi đa số khách chỉ mua vài chục triệu. Nếu không lấy log, khoảng cách giữa các khách bị vài khách cực lớn chi phối: K-Means sẽ tách riêng nhóm khách cực lớn thành cụm của chính họ, còn lại phần lớn khách mua ít bị trộn chung vào các cụm lớn, khó phân biệt theo hành vi mua thật sự. Lấy log(1+x) trước khi chuẩn hóa z-score giúp nén bớt chênh lệch đó mà vẫn giữ đúng thứ tự lớn nhỏ; Recency đã là số ngày nên giữ nguyên, không lấy log.</p>
+      <p>Vì sao mặc định chỉ dùng RFM để phân cụm: thử trên dữ liệu demo, khi thêm Ngành và Khu vực vào cùng phân cụm, chỉ số Silhouette giảm (k=3: 0,627 → 0,508) vì cụm bị chia theo ngành/khu vực thay vì theo hành vi mua thật (R/F/M). Ngành, khu vực, quy mô doanh nghiệp vẫn được dùng để MÔ TẢ từng cụm sau khi phân (ngành chủ yếu, khu vực chủ yếu) — chỉ không dùng để tính khoảng cách phân cụm theo mặc định. Có thể bật thêm các thuộc tính này nếu muốn thử nghiệm.</p>
       <h3>Đối chiếu tên gợi ý K-Means với phân khúc RFM</h3>
       ${gridTable(['Nhóm K-Means (tên gợi ý)','Phân khúc RFM tương ứng'],[
         [cell('Khách hàng VIP'),cell(byId(segments,'id','champion').label)],

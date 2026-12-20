@@ -191,8 +191,8 @@ function installData(data, reset) {
     state.clusterEnd = data.date;
     state.clusterAsOf = data.date;
     state.clusterBranch = '';
-    state.clusterAttrs = { rfm:true, industry:true, region:true, companySize:false, productGroup:false, demoMode:'real' };
-    state.clusterK = 3;
+    state.clusterAttrs = { rfm:true, industry:false, region:false, companySize:false, productGroup:false, demoMode:'real' };
+    state.clusterK = 4;
     state.clusterRun = null;
     state.clusterScan = null;
     state.clusterError = '';

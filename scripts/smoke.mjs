@@ -783,6 +783,7 @@ assert.equal(clusterRun.clusters.reduce((sum,item)=>sum+item.size,0),clusterRun.
 assert.equal(clusterRun.run.excluded_reasons.noTransaction,clusterRun.run.excluded_count);
 assert.ok(clusterRun.clusters.every(item=>item.explanation.length>0));
 assert.ok(clusterRun.clusters.every(item=>item.suggestion&&item.suggestion.category&&item.suggestion.name&&item.suggestion.reason));
+assert.deepEqual(clusterRun.run.preprocessing.transform,{Recency:'none',Frequency:'log1p',Monetary:'log1p'});
 let clusterRun2=await post('clusters/run',clusterAttrs,201);
 assert.equal(clusterRun.run.inertia,clusterRun2.run.inertia);
 const clusterLabelsA=new Map(clusterRun.results.map(item=>[item.code,item.cluster]));
@@ -856,6 +857,7 @@ const demoSuggestionNames=demoRun.clusters.map(item=>item.suggestion.name);
 assert.equal(new Set(demoSuggestionNames).size,demoSuggestionNames.length,'Tên gợi ý cụm không được trùng nhau khi nhiều cụm cùng category.');
 const demoSizeStats=demoRun.run.preprocessing.categorical.find(item=>item.name==='CompanySize');
 assert.ok(demoSizeStats.missing<demoSizeStats.total);
+assert.deepEqual(demoRun.run.preprocessing.transform,{Recency:'none',Frequency:'log1p',Monetary:'log1p'});
 
 let demoOnlyRun=await post('clusters/run',{...demoPeriod,rfm:true,industry:true,demoMode:'demo',k:2,seed:3},201);
 assert.ok(demoOnlyRun.results.every(item=>item.code.startsWith('KHDEMO-')));
