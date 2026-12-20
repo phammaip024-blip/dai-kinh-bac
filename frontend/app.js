@@ -74,7 +74,7 @@ const navigation = {
   warehouseReports: {title:'Báo cáo kho',heading:'Báo cáo kho',caption:'Báo cáo nhập – xuất – tồn theo SKU, nhóm sản phẩm và kho.',icon:'box'},
   suppliers: {title:'Nhà cung cấp',heading:'Quản lý nhà cung cấp',caption:'Danh mục nhà cung cấp phục vụ lập phiếu nhập kho.',icon:'box'},
   finance: {title:'Thanh toán và công nợ',heading:'Thanh toán và công nợ',caption:'Đối chiếu giá trị phải thu, khoản đã thanh toán và số dư theo đơn hàng.',icon:'money'},
-  analytics: {title:'Phân tích doanh thu',heading:'Phân tích doanh thu',caption:'Theo dõi doanh thu, tốc độ tăng trưởng MoM/YoY và đóng góp theo chi nhánh.',icon:'grid'},
+  analytics: {title:'Phân tích doanh thu',heading:'Phân tích doanh thu',caption:'Theo dõi doanh thu, tốc độ tăng trưởng MoM/YoY, so sánh cùng kỳ và đóng góp theo nhân viên kinh doanh.',icon:'grid'},
   productAnalytics: {title:'Phân tích sản phẩm',heading:'Phân tích sản phẩm',caption:'Theo dõi doanh thu và sản lượng theo nhóm, sản phẩm và mã hàng.',icon:'box'},
   customerAnalytics: {title:'Tổng quan khách hàng',heading:'Tổng quan khách hàng',caption:'Theo dõi khách hàng mới, khách quay lại, lĩnh vực hoạt động và mức độ mua lặp lại.',icon:'users'},
   churnRisk: {title:'Phân tích khách hàng thông minh',heading:'Phân tích khách hàng thông minh',caption:'Nhận diện khách hàng có nguy cơ rời bỏ và đề xuất chăm sóc theo chu kỳ mua hàng.',icon:'shield'},
@@ -83,7 +83,7 @@ const navigation = {
   accounts: {title:'Tài khoản và quyền',heading:'Tài khoản và phân quyền',caption:'Quản lý vai trò, trạng thái và quyền nhập dữ liệu theo tài khoản.',icon:'shield'},
   config: {title:'Cấu hình chấm điểm RFM',heading:'Cấu hình chấm điểm RFM',caption:'Thiết lập ngưỡng chấm điểm và quy tắc theo dõi khách hàng rời bỏ.',icon:'grid'},
   audit: {title:'Nhật ký hoạt động',heading:'Nhật ký hoạt động',caption:'Theo dõi các thay đổi chức năng và lịch sử nhập dữ liệu.',icon:'orders'},
-  overview: { title: 'Tổng quan', heading: 'Tổng quan kinh doanh', caption: 'Theo dõi doanh số, đơn hàng và hành vi mua hàng.', icon: 'grid' },
+  overview: { title: 'Tổng quan', heading: 'Tổng quan kinh doanh', caption: 'Theo dõi doanh thu, đơn hàng và hành vi mua hàng.', icon: 'grid' },
   orders: { title: 'Giao dịch bán hàng', heading: 'Giao dịch bán hàng', caption: 'Tra cứu đơn hàng và các dòng sản phẩm theo phạm vi được cấp.', icon: 'orders' },
   rfm: { title: 'Phân khúc RFM', heading: 'Phân khúc khách hàng RFM', caption: 'Nhận diện khách hàng trung thành, mới và có nguy cơ rời bỏ.', icon: 'users' },
   clusters: { title: 'Phân khúc khách hàng', heading: 'Phân khúc khách hàng', caption: 'Phân cụm khách hàng thật dựa trên RFM và thuộc tính B2B (ngành, khu vực, quy mô, nhóm sản phẩm).', icon: 'repeat' },
@@ -472,7 +472,7 @@ function trendChart(rows,countOrders=false,comparisonData=null,options={}) {
     const comparisonLine = comparison ? comparison.map((item, i) => [x(i), y(item.value)]).map(([cx, cy], i) => i === 0 ? 'M' + cx + ' ' + cy : 'L' + cx + ' ' + cy).join(' ') : '';
     const tick = n => (isOrders || isUnits || isCustomers) ? nf.format(n) : n === 0 ? '0' : n >= 1e9 ? one.format(n / 1e9) + ' tỷ' : n >= 1e6 ? one.format(n / 1e6) + ' tr' : nf.format(n);
     const frequency = Math.ceil(data.length / 12);
-    graph = `<svg class="trend${zoomable ? ' trend-zoomable' : ''}" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ doanh số theo thời gian"${zoomable && points.length > 1 ? ' data-zoomable="1"' : ''}>
+    graph = `<svg class="trend${zoomable ? ' trend-zoomable' : ''}" viewBox="0 0 620 205" role="group" aria-label="Biểu đồ doanh thu theo thời gian"${zoomable && points.length > 1 ? ' data-zoomable="1"' : ''}>
       <defs><linearGradient id="trend-fill" x1="0" y1="0" x2="0" y2="1"><stop stop-color="var(--brand-chart-fill)" stop-opacity=".37"/><stop offset="1" stop-color="var(--brand-tint)" stop-opacity=".22"/></linearGradient></defs>
       ${[4,3,2,1,0].map(i => `<path d="M${x0} ${y(i * gap)}H${x1}" stroke="var(--line)" stroke-dasharray="${i ? '4 4' : '0'}"/><text x="48" y="${+y(i * gap) + 4}" text-anchor="end">${tick(i * gap)}</text>`).join('')}
       ${points.length > 1 ? `<path d="${area}" class="trend-area" fill="url(#trend-fill)"/>${comparisonLine ? `<path d="${comparisonLine}" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="6 5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}<path d="${trend}" class="trend-line" fill="none" stroke="var(--brand)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` : ''}
@@ -483,8 +483,8 @@ function trendChart(rows,countOrders=false,comparisonData=null,options={}) {
       </g>${i % frequency === 0 ? `<text x="${x(i)}" y="198" text-anchor="middle">${item.short}</text>` : ''}`).join('')}
     </svg>`;
   }
-  const title = titleOverride ?? (isUnits ? 'Xu hướng tiêu thụ sản phẩm' : isOrders ? 'Xu hướng đơn hàng' : isCustomers ? 'Xu hướng số lượng khách hàng' : 'Xu hướng doanh số');
-  const keyLabel = isUnits ? ('Sản lượng' + (unitLabel ? ' (' + unitLabel + ')' : '')) : isOrders ? 'Số đơn hàng' : isCustomers ? 'Khách hàng giao dịch' : 'Doanh số (VND)';
+  const title = titleOverride ?? (isUnits ? 'Xu hướng tiêu thụ sản phẩm' : isOrders ? 'Xu hướng đơn hàng' : isCustomers ? 'Xu hướng số lượng khách hàng' : 'Xu hướng doanh thu');
+  const keyLabel = isUnits ? ('Sản lượng' + (unitLabel ? ' (' + unitLabel + ')' : '')) : isOrders ? 'Số đơn hàng' : isCustomers ? 'Khách hàng giao dịch' : 'Doanh thu (VND)';
   const suggestFiner = suggestGrouping && (allowDay || allowWeek) && data && data.length === 1 && !(allowDay && group === 'day') && !(allowWeek && group === 'week');
   return `<section class="panel" aria-labelledby="trend-title"><div class="panel-head">
     <div><h2 id="trend-title">${html(title)}</h2><p>${dateLabel(state.filters.start)} – ${dateLabel(state.filters.end)}</p></div>
@@ -495,7 +495,7 @@ function trendChart(rows,countOrders=false,comparisonData=null,options={}) {
 function donutChart(rows, options = {}) {
   const {
     mode = 'revenue', groupBy = row => state.products.get(row.sku)?.category ?? 'Khác',
-    title = 'Cơ cấu doanh số', caption = 'Theo nhóm sản phẩm', emptyMessage = 'Chưa có doanh số trong kỳ.',
+    title = 'Cơ cấu doanh thu', caption = 'Theo nhóm sản phẩm', emptyMessage = 'Chưa có doanh thu trong kỳ.',
     centerLabel = 'Doanh số', filterKey = 'product', colorBy, legendLabel = 'Lọc theo nhóm sản phẩm', labelFor = name => name,
     clickAction, isActive, valueFor, unitWord: unitWordOverride, palette: colors = palette, richTooltip = false
   } = options;
@@ -1058,7 +1058,7 @@ function squarify(items, x, y, w, h) {
 }
 
 function treemapChart(items, options = {}) {
-  const { title = 'Tỷ trọng doanh thu', caption = '', emptyMessage = 'Chưa có doanh số trong kỳ.', click, colorBy } = options;
+  const { title = 'Tỷ trọng doanh thu', caption = '', emptyMessage = 'Chưa có doanh thu trong kỳ.', click, colorBy } = options;
   const list = items.filter(i => i.revenue > 0).sort((a, b) => b.revenue - a.revenue);
   const total = list.reduce((s, i) => s + i.revenue, 0);
   let body = `<p class="empty">${html(emptyMessage)}</p>`;
@@ -1093,7 +1093,7 @@ function paretoChart(items, options = {}) {
   const caption = sorted.length
     ? 'Lũy kế trên toàn bộ ' + nf.format(sorted.length) + ' mã hàng trong kỳ lọc' + (sorted.length > maxBars ? ' · hiển thị ' + maxBars + ' mã đầu' : '')
     : '';
-  let graph = '<p class="empty">Chưa có doanh số trong kỳ.</p>';
+  let graph = '<p class="empty">Chưa có doanh thu trong kỳ.</p>';
   if (sorted.length && total > 0) {
     let running = 0;
     const withCumulative = sorted.map(item => { running += item.revenue; return { ...item, cumulative: running / total * 100 }; });
@@ -1248,9 +1248,9 @@ function overviewRankings(rows) {
   return `<div class="ranking-grid">
     <section class="panel"><div class="panel-head"><div><h2>Top 5 sản phẩm theo số khách hàng mua</h2><p>Số khách hàng khác nhau đã mua trong kỳ</p></div></div>
       ${paintRanking(productRanking, key => state.products.get(key)?.name ?? key, 'customers', '', 'khách hàng')}</section>
-    <section class="panel"><div class="panel-head"><div><h2>Top 5 khách hàng theo doanh số</h2><p>Xếp hạng theo doanh số trong kỳ</p></div></div>
+    <section class="panel"><div class="panel-head"><div><h2>Top 5 khách hàng theo doanh thu</h2><p>Xếp hạng theo doanh thu trong kỳ</p></div></div>
       ${paintRanking(customerRanking, customerName, 'revenue', 'customer-orders')}</section>
-    <section class="panel"><div class="panel-head"><div><h2>Doanh số theo chi nhánh</h2><p>So sánh đóng góp giữa các chi nhánh</p></div></div>
+    <section class="panel"><div class="panel-head"><div><h2>Doanh thu theo chi nhánh</h2><p>So sánh đóng góp giữa các chi nhánh</p></div></div>
       ${paintRanking(branchRanking, branchName, 'revenue')}</section>
   </div>`;
 }

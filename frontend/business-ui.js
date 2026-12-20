@@ -194,14 +194,14 @@ async function save(path,payload,message) {
 // Thông báo cho biết đơn vừa lưu đã được tính vào Tổng quan kinh doanh hay chưa.
 function dashboardNotice(status,saleDate) {
   if (!['confirmed','completed'].includes(status)) {
-    return ' Đơn đang ở trạng thái "'+(uiOrderStatuses[status]??status)+'" nên chưa được tính vào doanh số trên Tổng quan. '+
+    return ' Đơn đang ở trạng thái "'+(uiOrderStatuses[status]??status)+'" nên chưa được tính vào doanh thu trên Tổng quan. '+
       'Chuyển đơn sang "Đã xác nhận" (Nháp → Chờ xác nhận → Đã xác nhận) để tính.';
   }
   const f=state.filters;
   if (f&&saleDate&&(saleDate<f.start||saleDate>f.end)) {
     return ' Ngày đặt '+dateLabel(saleDate)+' nằm ngoài khoảng thời gian đang lọc trên Tổng quan, hãy đổi bộ lọc để thấy đơn này.';
   }
-  return ' Doanh số trên Tổng quan đã được cập nhật.';
+  return ' Doanh thu trên Tổng quan đã được cập nhật.';
 }
 function applyAuthView(next) {
   state.upload={};
@@ -2250,7 +2250,7 @@ function renderBehavior() {
     `<div class="pair-grid">${matrixHeatmapChart({title:'Thời điểm đặt hàng phổ biến',caption:'Số đơn hàng theo thứ trong tuần và tháng',
         rowLabels:weekdayLabels,colLabels:monthLabels,valueFor:(r,c)=>weekdayMonthGrid[r][c],
         tipFor:(r,c,v)=>weekdayLabels[r]+' · Tháng '+(c+1)+' · '+nf.format(v)+' đơn'})}
-      ${matrixHeatmapChart({title:'Nhu cầu nhóm sản phẩm theo lĩnh vực',caption:'Doanh số theo nhóm sản phẩm và lĩnh vực hoạt động của khách hàng',
+      ${matrixHeatmapChart({title:'Nhu cầu nhóm sản phẩm theo lĩnh vực',caption:'Doanh thu theo nhóm sản phẩm và lĩnh vực hoạt động của khách hàng',
         rowLabels:groupLabels,colLabels:sectorLabels,valueFor:(r,c)=>groupSectorGrid[r][c],
         tipFor:(r,c,v)=>groupLabels[r]+' · '+sectorLabels[c]+' · '+showMoney(v)})}</div>`+
     `<div class="pair-grid">${histogramChart(orderValueBuckets,{title:'Phân bố giá trị đơn hàng',caption:'Số đơn hàng theo khoảng giá trị',interactive:true})}
