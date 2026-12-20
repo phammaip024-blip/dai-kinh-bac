@@ -1914,6 +1914,7 @@ function firstPurchaseMap() {
 const overviewSegmentCategoryMeta = [
   ['vip','Khách hàng VIP','users'],
   ['frequent','Khách hàng thường xuyên','repeat'],
+  ['potential','Khách hàng tiềm năng / mới','users'],
   ['at_risk','Khách hàng có nguy cơ rời bỏ','shield'],
   ['low_activity','Khách hàng ít giao dịch','grid']
 ];
@@ -1925,7 +1926,7 @@ function segmentKpiCard(title,symbol,amount,caption,action,key='',extraLink='') 
   return `<div class="kpi"><button type="button" class="kpi-clickable" data-business="${html(action)}" data-key="${html(key)}">${body}</button>${extraLink}</div>`;
 }
 // Gộp các cụm K-Means (lần chạy đã lưu gần nhất) theo category gợi ý từ suggestClusterLabel — mỗi khách
-// thuộc đúng 1 cụm nên không trùng lặp đếm giữa VIP/Thường xuyên/Nguy cơ rời bỏ/Ít giao dịch.
+// thuộc đúng 1 cụm nên không trùng lặp đếm giữa VIP/Thường xuyên/Tiềm năng-mới/Nguy cơ rời bỏ/Ít giao dịch.
 function overviewSegmentBuckets() {
   const data = state.overviewClusterRun;
   const buckets = new Map(overviewSegmentCategoryMeta.map(([id]) => [id, { count: 0, clusterIds: [] }]));
@@ -2406,7 +2407,8 @@ function suggestClusterLabel(cluster,config) {
   if (rTier<=2&&mTier>=3) return {category:'at_risk',name:'Khách hàng có nguy cơ rời bỏ',reason:'Từng mua có giá trị nhưng lần mua gần nhất đã lâu so với các cụm khác trong kỳ.'};
   if (rTier>=4&&fTier>=4&&mTier>=4) return {category:'vip',name:'Khách hàng VIP',reason:'Mua gần đây, mua thường xuyên và tổng giá trị mua cao so với các cụm khác trong kỳ.'};
   if (fTier>=3&&rTier>=3) return {category:'frequent',name:'Khách hàng thường xuyên',reason:'Mua lặp lại đều và lần mua gần nhất còn gần so với các cụm khác trong kỳ.'};
-  if (fTier<=2&&mTier<=2) return {category:'low_activity',name:'Khách hàng ít giao dịch',reason:'Tần suất và tổng giá trị mua đều thấp so với các cụm khác trong kỳ.'};
+  if (rTier>=4&&fTier<=2) return {category:'potential',name:'Khách hàng tiềm năng / mới',reason:'Mới mua gần đây nhưng số đơn còn ít so với các cụm khác trong kỳ — cần nuôi dưỡng để thành khách thường xuyên.'};
+  if (fTier<=2&&mTier<=2&&rTier<=3) return {category:'low_activity',name:'Khách hàng ít giao dịch',reason:'Tần suất và tổng giá trị mua đều thấp so với các cụm khác trong kỳ.'};
   return {category:'neutral',name:fallback,reason:'Đặc điểm cụm chưa rõ rệt để gán nhãn nghiệp vụ — xem chỉ số chi tiết bên dưới.'};
 }
 function clusterDisplayName(cluster,config) {
@@ -2646,7 +2648,16 @@ function renderClusters() {
   return clusterDemoStatusCard()+clusterTools()+clusterScanPanel()+clusterMetricsPanel()+clusterResultsPanel()+clusterCrossReferencePanel()+
     `<details class="panel method"><summary>Cách đọc kết quả phân cụm K-Means</summary>
       <p>K-Means là thuật toán gom nhóm khách hàng có đặc điểm gần nhau (RFM và/hoặc thuộc tính B2B đã chọn) thành K cụm, dựa trên khoảng cách thật giữa các khách hàng sau khi đã chuẩn hóa dữ liệu — không phải quy tắc cố định như RFM.</p>
-      <p>Mỗi lần chạy là một phiên độc lập, lưu đầy đủ tham số (K, thuộc tính, cách chuẩn hóa, seed) để có thể xem lại hoặc so sánh. Đổi tên cụm chỉ thay đổi tên hiển thị, không thay đổi kết quả thuật toán.</p></details>`;
+      <p>Mỗi lần chạy là một phiên độc lập, lưu đầy đủ tham số (K, thuộc tính, cách chuẩn hóa, seed) để có thể xem lại hoặc so sánh. Đổi tên cụm chỉ thay đổi tên hiển thị, không thay đổi kết quả thuật toán.</p>
+      <h3>Đối chiếu tên gợi ý K-Means với phân khúc RFM</h3>
+      ${gridTable(['Nhóm K-Means (tên gợi ý)','Phân khúc RFM tương ứng'],[
+        [cell('Khách hàng VIP'),cell('champion')],
+        [cell('Khách hàng thường xuyên'),cell('loyal')],
+        [cell('Khách hàng tiềm năng / mới'),cell('new + growing')],
+        [cell('Khách hàng có nguy cơ rời bỏ'),cell('risk')],
+        [cell('Khách hàng ít giao dịch'),cell('(gần với) lost')]
+      ])}
+      <p>K-Means đặt tên theo vị trí tương đối của cụm so với các cụm khác trong cùng lần chạy, còn RFM theo ngưỡng cố định, nên cùng một khách có thể ở hai nhóm khác tên.</p></details>`;
 }
 function clusterDetail(clusterIndexText) {
   const data=state.clusterRun;

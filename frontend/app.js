@@ -105,11 +105,11 @@ function sectorColor(name) {
   return palette[(index < 0 ? state.data.sectors.length : index) % palette.length];
 }
 const segments = [
-  { id: 'champion', label: 'Giá trị cao', color: '#13846a', action: 'Ưu tiên chăm sóc' },
-  { id: 'loyal', label: 'Trung thành', color: '#46a78e', action: 'Duy trì quan hệ' },
-  { id: 'new', label: 'Khách mới', color: '#5486bb', action: 'Theo dõi đơn tiếp theo' },
-  { id: 'growing', label: 'Tiềm năng', color: '#9b78b8', action: 'Nuôi dưỡng' },
-  { id: 'risk', label: 'Có nguy cơ rời bỏ', color: '#d08128', action: 'Chủ động liên hệ' },
+  { id: 'champion', label: 'Khách hàng VIP', color: '#13846a', action: 'Ưu tiên chăm sóc' },
+  { id: 'loyal', label: 'Khách hàng thường xuyên', color: '#46a78e', action: 'Duy trì quan hệ' },
+  { id: 'new', label: 'Khách hàng mới', color: '#5486bb', action: 'Theo dõi đơn tiếp theo' },
+  { id: 'growing', label: 'Khách hàng tiềm năng', color: '#9b78b8', action: 'Nuôi dưỡng' },
+  { id: 'risk', label: 'Khách hàng có nguy cơ rời bỏ', color: '#d08128', action: 'Chủ động liên hệ' },
   { id: 'lost', label: 'Không còn hoạt động', color: '#b75f62', action: 'Xem lại khả năng tái kích hoạt' }
 ];
 const riskLevels = [
