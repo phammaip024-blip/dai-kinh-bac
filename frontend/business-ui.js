@@ -1650,7 +1650,7 @@ function renderConfig() {
       ${formField('method','Phương pháp',config.method,{list:[['fixed','Ngưỡng cố định'],['quantile','Phân vị trên tập khách hàng']]})}
       <div></div>${formField('riskDays','Có nguy cơ sau (ngày)',config.riskDays,{type:'number',min:1,max:1000,required:true})}
       ${formField('lostDays','Đã rời bỏ sau (ngày)',config.lostDays,{type:'number',min:2,max:3650,required:true})}
-      ${formField('newDays','Số ngày tối đa để coi là khách mới',config.newDays,{type:'number',min:1,max:config.riskDays,required:true})}</div>
+      ${formField('newDays','Số ngày tối đa để coi là khách mới',config.newDays,{type:'number',min:1,max:config.riskDays,required:true,wide:true})}</div>
       ${Object.entries(labels).map(([key,label])=>`<fieldset class="threshold-set"><legend>${label}</legend>
         ${config[key].map((value,i)=>formField(key+i,'Mốc '+(i+1),value,{type:'number',min:0,required:true})).join('')}</fieldset>`).join('')}
       <p class="form-error" role="alert" hidden></p><button class="btn primary" type="submit">Lưu quy tắc</button></form>
